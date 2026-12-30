@@ -198,3 +198,6 @@ tr.elegido, li.elegido { background: #f1f5fc; } .b.p.peligro { background: var(-
 .nombres { max-height: 220px; overflow: auto; margin: .4rem 0; padding-left: 1.2rem; } .nombres li { padding: .15rem 0; } dialog .archivos .b { margin-top: .5rem; }
 @media (min-width: 641px) and (max-width: 1240px) { .movs tr { grid-template-columns: 4.6rem 6.4rem minmax(0, 1fr) 6rem 6rem 6.4rem; } }
 @media (max-width: 640px) { .movs .c-num::before { content: none; } .movs .c-num span::before { content: "N° "; } td .sel, li .sel { padding: .5rem .8rem .5rem 0; margin: -.5rem 0; } .sel input { width: 1.35rem; height: 1.35rem; } }
+
+.cursos { display: grid; gap: .7rem; margin: 1.2rem 0; } .cursos .b { display: grid; gap: .15rem; text-align: left; padding: .9rem 1.1rem; } .cursos strong { font: 600 1.2rem var(--titulo); } .cursos span { font-weight: 400; color: var(--gris); } .cursos .b:hover:not(:disabled) { background: #f1f5fc; }
+.lado .pie button + button { margin-left: .8rem; }

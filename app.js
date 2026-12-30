@@ -23,10 +23,14 @@ const edita = (...r) => E.periodo?.estado !== 'cerrado' && soy(...r); // un año
 
 // ---------- Comunicación ----------
 // Año en que se está trabajando. Va en cada petición; al abrir de nuevo se parte por el año en curso.
+// Curso abierto en esta ventana. Va en cada petición y enlace, para que nada se guarde en otro.
+let CURSO = sessionStorage.curso ?? '';
+const enCurso = (r) => (!CURSO || CURSO === '1' || /[?&]curso=/.test(r) ? r : `${r}${r.includes('?') ? '&' : '?'}curso=${CURSO}`);
+function fijarCurso(n) { CURSO = String(n); if (n) sessionStorage.curso = CURSO; else delete sessionStorage.curso; delete sessionStorage.anio; ANIO = 0; F = {}; P = null; arrancar.desdeCero = false; ultimoCelular = null; }
 let ANIO = Number(sessionStorage.anio) || 0;
 const conAnio = (r, anio = ANIO) => (!anio || /[?&]anio=/.test(r) ? r : `${r}${r.includes('?') ? '&' : '?'}anio=${anio}`);
 async function api(metodo, ruta, cuerpo, cabeceras = {}) {
-  ruta = conAnio(ruta);
+  ruta = enCurso(conAnio(ruta));
   let r;
   const pedir = window.MOTOR?.fetch ?? fetch; // en la aplicación del celular responde el propio equipo
   try {
@@ -42,7 +46,7 @@ async function api(metodo, ruta, cuerpo, cabeceras = {}) {
   throw Object.assign(new Error(d.error ?? 'Ocurrió un problema inesperado.'), d);
 }
 const leer = (r) => api('GET', r);
-const fuente = (r) => new Crudo(`${window.MOTOR ? 'data-' : ''}src="${escapar(r)}"`);
+const fuente = (r) => new Crudo(`${window.MOTOR ? 'data-' : ''}src="${escapar(enCurso(r))}"`);
 const cajaAviso = $('#aviso');
 let relojAviso;
 // El aviso va dentro del diálogo cuando hay uno abierto, para que no quede tapado.
@@ -181,7 +185,7 @@ async function mostrar() {
   $('#app').innerHTML = html`<div class="marco"><div class="lado">
     <div class="curso">${E.config.curso}<small>${E.config.colegio}${E.anios.length > 1 ? '' : `, ${E.config.anio}`}</small>${E.anios.length > 1 ? html`<select id="anio" aria-label="Año que quieres ver">${opciones([...E.anios].reverse().map((p) => [p.anio, `${p.anio}: ${p.curso}`]), E.periodo.anio)}</select>` : ''}</div>
     <nav aria-label="Secciones">${visibles.map(([k, [t]]) => html`<a href="#${k}" ${k === clave ? new Crudo('aria-current="page"') : ''}>${t}</a>`)}</nav>
-    <div class="pie"><div>${E.usuario.nombre}</div><button type="button" data-hacer="salir">Salir</button></div></div><div class="zona-main">${E.demo && html`<div class="demo">Estás probando con datos de ejemplo. Nada de esto afecta la tesorería real.</div>`}${E.periodo.estado === 'cerrado' && html`<div class="demo cerrado">El año ${E.periodo.anio} está cerrado: puedes consultarlo, pero no cambiarlo. <a href="#anios">Ver años</a></div>`}<main></main></div></div>`;
+    <div class="pie"><div>${E.usuario.nombre}</div>${E.cursos.length > 1 ? html`<button type="button" data-hacer="cambiar-curso">Cambiar de curso</button> ` : ''}<button type="button" data-hacer="salir">Salir</button></div></div><div class="zona-main">${E.demo && html`<div class="demo">Estás probando con datos de ejemplo. Nada de esto afecta la tesorería real.</div>`}${E.periodo.estado === 'cerrado' && html`<div class="demo cerrado">El año ${E.periodo.anio} está cerrado: puedes consultarlo, pero no cambiarlo. <a href="#anios">Ver años</a></div>`}<main></main></div></div>`;
   const yo = ++turno, main = $('main');
   document.title = `${VISTAS[clave][0]} | Tesorería ${E.config.curso}`;
   try { const c = await VISTAS[clave][1](sub, main); if (yo === turno && c) { main.innerHTML = c; prepararMontos(main); } } catch (e) { if (yo === turno && E.usuario) main.innerHTML = html`<p class="error">${e.message}</p>`; }
@@ -200,11 +204,11 @@ async function vInicio() {
   if (r.sin_respaldo) avisos.push(html`<li><span>${plural(r.sin_respaldo, 'gasto no tiene', 'gastos no tienen')} comprobante adjunto.</span><a href="#movimientos/sin-comprobante">Ver cuáles</a></li>`);
   if (r.cuotas.vencido) avisos.push(html`<li><span>${plural(r.cuotas.con_deuda, 'alumno tiene', 'alumnos tienen')} cuotas vencidas por ${pesos(r.cuotas.vencido)}.</span><a href="#cuotas">Ver estado de cuotas</a></li>`);
   for (const d of r.cuotas.deudas) if (d.pendiente) avisos.push(html`<li><span>Cuotas impagas año ${d.anio}: ${pesos(d.pendiente)}, de ${plural(d.alumnos, 'alumno', 'alumnos')}.</span><a href="#cuotas">Ver quiénes</a></li>`);
-  if (E.movil) { if (esTesorero() && r.respaldo.pendientes) avisos.push(html`<li><span>${plural(r.respaldo.pendientes, 'cambio está solo', 'cambios están solo')} en este celular.</span><a href="/api/respaldo.zip" download>Hacer backup</a></li>`); }
+  if (E.movil) { if (esTesorero() && r.respaldo.pendientes) avisos.push(html`<li><span>${plural(r.respaldo.pendientes, 'cambio está solo', 'cambios están solo')} en este celular.</span><a href="${enCurso('/api/respaldo.zip')}" download>Hacer backup</a></li>`); }
   else if (r.respaldo.error || r.respaldo.extra_error) avisos.push(html`<li><span>El último respaldo no se pudo completar.</span>${esTesorero() && html`<a href="#respaldos">Revisar respaldo</a>`}</li>`);
   else if (esTesorero() && !r.respaldo.extra && !E.demo) avisos.push(html`<li><span>Los respaldos están solo en este computador. Agrega una segunda carpeta, como un pendrive o Google Drive.</span><a href="#respaldos">Elegir carpeta</a></li>`);
   if (esTesorero() && !r.cuotas.alumnos) avisos.unshift(html`<li><span>Para cobrar cuotas, primero agrega la lista de alumnos.</span><a href="#cuotas/personas">Agregar alumnos</a></li>`);
-  return html`${cabecera('Fondo del curso', registrar(), esTesorero() && html`<a class="b" href="/api/respaldo.zip" download>Hacer backup</a>`)}
+  return html`${cabecera('Fondo del curso', registrar(), esTesorero() && html`<a class="b" href="${enCurso('/api/respaldo.zip')}" download>Hacer backup</a>`)}
     <section class="hoja" aria-label="Saldo"><div>${p.ultimo ? 'Saldo disponible hoy' : `Saldo final de ${p.anio}`}</div><div class="saldo ${r.saldo < 0 ? 'neg' : ''}">${pesos(r.saldo)}</div>
       <dl class="cuenta"><div><dt>Saldo inicial ${r.anio}</dt><dd class="num">${pesos(r.saldo_inicial)}</dd></div><div><dt>Ingresos ${r.anio}</dt><dd class="num">${pesos(r.total_ingresos)}</dd></div><div><dt>Gastos ${r.anio}</dt><dd class="num">${pesos(r.total_gastos)}</dd></div><div><dt>Cuotas por cobrar</dt><dd class="num">${pesos(r.cuotas.pendiente)}</dd></div></dl></section>
     ${avisos.length ? html`<ul class="pendientes">${avisos}</ul>` : ''}
@@ -354,8 +358,8 @@ async function aligerar(a) {
 async function verBoletas(id) {
   const m = await leer('/movimientos/' + id), l = m.archivos.filter((a) => !a.retirado);
   const c = abrir(`Comprobantes del ${m.tipo} N° ${m.id}`, html`<p>${m.descripcion}, ${pesos(m.monto)}, ${fecha(m.fecha)}</p>
-    ${l.map((a) => html`<figure class="boleta">${a.mime.startsWith('image/') ? html`<img ${fuente(`/api/comprobantes/${a.id}`)} alt="${a.nombre}">` : a.mime === 'application/pdf' && !E.movil ? html`<iframe src="/api/comprobantes/${a.id}" title="${a.nombre}"></iframe>` : html`<p class="suave">${E.movil ? 'Toca Descargar para abrirlo o enviarlo.' : 'Este tipo de archivo se abre al descargarlo.'}</p>`}
-      <figcaption class="fila entre"><span>${a.nombre}</span><span class="fila">${!E.movil && /^(image|application\/pdf)/.test(a.mime) && html`<a href="/api/comprobantes/${a.id}" target="_blank" rel="noopener">Abrir aparte</a>`}<a href="/api/comprobantes/${a.id}?descargar=1" download>Descargar</a></span></figcaption></figure>`)}
+    ${l.map((a) => html`<figure class="boleta">${a.mime.startsWith('image/') ? html`<img ${fuente(`/api/comprobantes/${a.id}`)} alt="${a.nombre}">` : a.mime === 'application/pdf' && !E.movil ? html`<iframe src="${enCurso(`/api/comprobantes/${a.id}`)}" title="${a.nombre}"></iframe>` : html`<p class="suave">${E.movil ? 'Toca Descargar para abrirlo o enviarlo.' : 'Este tipo de archivo se abre al descargarlo.'}</p>`}
+      <figcaption class="fila entre"><span>${a.nombre}</span><span class="fila">${!E.movil && /^(image|application\/pdf)/.test(a.mime) && html`<a href="${enCurso(`/api/comprobantes/${a.id}`)}" target="_blank" rel="noopener">Abrir aparte</a>`}<a href="${enCurso(`/api/comprobantes/${a.id}?descargar=1`)}" download>Descargar</a></span></figcaption></figure>`)}
     <div class="acciones">${boton('ver-movimiento', 'Ver el movimiento', '', m.id)}</div>`, { ancho: true });
   $$('.boleta img', c).forEach((i) => i.addEventListener('error', () => { i.replaceWith(Object.assign(document.createElement('p'), { className: 'suave', textContent: 'Este navegador no puede mostrar la foto. Descárgala para verla.' })); }));
 }
@@ -374,7 +378,7 @@ function cambios(h) {
   const k = Object.keys(CAMPOS).filter((c) => c in d && JSON.stringify(a[c]) !== JSON.stringify(d[c]) && (h.antes || !['', null].includes(d[c])));
   return k.map((c) => `${CAMPOS[c]}: ${h.antes && c in a ? `${valor(c, a[c])} cambió a ${valor(c, d[c])}` : valor(c, d[c])}`).join('. ');
 }
-const HECHO = { crear: 'Creó', corregir: 'Corrigió', anular: 'Anuló', eliminar: 'Eliminó', 'quitar del año': 'Quitó del año', definir: 'Definió', cerrar: 'Cerró', reabrir: 'Reabrió', adjuntar: 'Adjuntó', retirar: 'Retiró', ajustar: 'Ajustó', configurar: 'Configuró', descargar: 'Descargó', recuperar: 'Recuperó', 'corregir y cambiar clave': 'Cambió la clave de' };
+const HECHO = { crear: 'Creó', corregir: 'Corrigió', anular: 'Anuló', eliminar: 'Eliminó', 'quitar del año': 'Quitó del año', definir: 'Definió', cerrar: 'Cerró', reabrir: 'Reabrió', quitar: 'Quitó', adjuntar: 'Adjuntó', retirar: 'Retiró', ajustar: 'Ajustó', configurar: 'Configuró', descargar: 'Descargó', recuperar: 'Recuperó', 'corregir y cambiar clave': 'Cambió la clave de' };
 
 async function verMovimiento(id) {
   const m = await leer('/movimientos/' + id), vig = m.estado === 'vigente';
@@ -383,7 +387,7 @@ async function verMovimiento(id) {
       <dt>Corresponde a</dt><dd>${m.alcance === 'curso' ? 'Todo el curso' : m.persona ?? m.grupo}</dd>${m.cuota_anio ? html`<dt>Cubre</dt><dd>Cuotas impagas año ${m.cuota_anio}</dd>` : ''}<dt>Forma de pago</dt><dd>${m.forma_pago}</dd><dt>Registrado por</dt><dd>${m.creado_por_nombre}, ${momento(m.creado_en)}</dd>
       ${!vig && html`<dt>Anulado por</dt><dd>${m.anulado_por_nombre}, ${momento(m.anulado_en)}. ${m.anulado_motivo}</dd>`}${m.negativo_autorizado ? html`<dt>Saldo negativo</dt><dd>Autorizado. ${m.negativo_motivo}</dd>` : ''}</dl>
     <section><h3>Comprobantes</h3>${m.archivos.length ? html`<ul class="lista">${m.archivos.map((a) => html`<li class="fila entre"><span>${a.nombre} <span class="suave">${Math.ceil(a.tamano / 1024).toLocaleString('es-CL')} KB, ${a.subido_por}</span>${a.retirado ? html` <span class="ficha">Retirado: ${a.retirado_motivo}</span>` : ''}</span>
-        <span class="fila">${E.movil ? a.mime.startsWith('image/') && html`<button type="button" class="enlace" data-hacer="ver-boletas" data-id="${m.id}">Ver</button>` : /^(image|application\/pdf)/.test(a.mime) && html`<a href="/api/comprobantes/${a.id}" target="_blank" rel="noopener">Ver</a>`}<a href="/api/comprobantes/${a.id}?descargar=1" download>Descargar</a>${!a.retirado && edita('tesorero') && html`<button type="button" class="enlace" data-hacer="retirar" data-id="${a.id}" data-mov="${m.id}">Retirar</button>`}</span></li>`)}</ul>` : html`<p class="suave">No tiene comprobantes adjuntos.</p>`}
+        <span class="fila">${E.movil ? a.mime.startsWith('image/') && html`<button type="button" class="enlace" data-hacer="ver-boletas" data-id="${m.id}">Ver</button>` : /^(image|application\/pdf)/.test(a.mime) && html`<a href="${enCurso(`/api/comprobantes/${a.id}`)}" target="_blank" rel="noopener">Ver</a>`}<a href="${enCurso(`/api/comprobantes/${a.id}?descargar=1`)}" download>Descargar</a>${!a.retirado && edita('tesorero') && html`<button type="button" class="enlace" data-hacer="retirar" data-id="${a.id}" data-mov="${m.id}">Retirar</button>`}</span></li>`)}</ul>` : html`<p class="suave">No tiene comprobantes adjuntos.</p>`}
       ${vig && edita('tesorero', 'ayudante') && html`<div class="archivos" style="margin-top:.8rem">${selector('Agregar comprobantes', 'Se guardan apenas los eliges.')}</div>`}<p class="error" id="error-archivos" role="alert" hidden></p></section>
     <section><h3>Historial de este movimiento</h3><ul class="lista">${m.historial.map((h) => html`<li><strong>${HECHO[h.accion]}</strong> ${h.usuario}, ${momento(h.fecha_hora)}${h.motivo && html`<div>Motivo: ${h.motivo}</div>`}${h.accion === 'corregir' && html`<div class="suave">${cambios(h)}</div>`}</li>`)}</ul></section>
     ${vig && edita('tesorero') && html`<div class="acciones">${m.es_inicial ? boton('saldo-inicial', 'Corregir saldo inicial', '', E.periodo.anio) : html`${boton('anular', 'Anular', 'peligro', m.id)}${boton('corregir', 'Corregir', '', m.id)}`}</div>`}`);
@@ -515,7 +519,7 @@ async function vRendicion(_s, main) {
     P = Object.fromEntries(new FormData(f));
     // Todo el año incluye lo que se pagó un poco antes o después de él, por eso va sin fechas.
     const q = new URLSearchParams({ anio: ANIO, ...(P.clave !== 'anio' && { desde: P.desde, hasta: P.hasta }), ...(P.nombres && { nombres: 1 }) });
-    $$('[data-ext]', f).forEach((a) => { a.href = `/api/rendicion.${a.dataset.ext}?${q}`; });
+    $$('[data-ext]', f).forEach((a) => { a.href = enCurso(`/api/rendicion.${a.dataset.ext}?${q}`); });
     const z = $('#informe');
     try {
       const r = await leer('/reporte?' + q), c = r.cuotas;
@@ -616,11 +620,11 @@ async function vHistorial(_s, main) {
 async function vRespaldos(_s, main) {
   const r = await leer('/respaldo');
   if (E.movil) return html`${cabecera('Respaldos')}
-    <section class="bloque" style="margin-top:0"><h2>Hacer un backup ahora</h2><p>${r.pendientes ? `Hay ${plural(r.pendientes, 'cambio que está', 'cambios que están')} solo en este celular. Si lo pierdes, los pierdes también.` : r.fecha ? `Todo está incluido en el backup que hiciste el ${momento(r.fecha)}.` : 'Todavía no hay cambios por respaldar.'}</p><a class="b p" href="/api/respaldo.zip" download>Hacer backup</a>
+    <section class="bloque" style="margin-top:0"><h2>Hacer un backup ahora</h2><p>${r.pendientes ? `Hay ${plural(r.pendientes, 'cambio que está', 'cambios que están')} solo en este celular. Si lo pierdes, los pierdes también.` : r.fecha ? `Todo está incluido en el backup que hiciste el ${momento(r.fecha)}.` : 'Todavía no hay cambios por respaldar.'}</p><a class="b p" href="${enCurso('/api/respaldo.zip')}" download>Hacer backup</a>
       <p class="suave" style="margin-top:.8rem">Es un solo archivo con todo, incluidas las boletas. Guárdalo en Drive o envíatelo para cargarlo en el computador. Contiene datos personales: no lo compartas con el curso.</p></section>
     <section class="bloque"><h2>Cargar el backup del computador</h2><p>Trae a este celular todo lo que tiene el archivo. Si aquí hay cambios que el archivo no incluye, te avisaré antes de reemplazar algo.</p>${boton('traer', 'Elegir archivo de backup')}</section>`;
   main.innerHTML = html`${cabecera('Respaldos')}
-    <section class="bloque" style="margin-top:0"><h2>Hacer un backup ahora</h2><p>Descarga un solo archivo con todo: movimientos, alumnos, cuotas y boletas. Sirve para guardarlo o para llevarlo a otro equipo.</p><a class="b p" href="/api/respaldo.zip" download>Descargar backup completo</a>
+    <section class="bloque" style="margin-top:0"><h2>Hacer un backup ahora</h2><p>Descarga un solo archivo con todo: movimientos, alumnos, cuotas y boletas. Sirve para guardarlo o para llevarlo a otro equipo.</p><a class="b p" href="${enCurso('/api/respaldo.zip')}" download>Descargar backup completo</a>
       <p class="suave" style="margin-top:.8rem">Contiene nombres, teléfonos y comprobantes. Guárdalo en un lugar privado.</p></section>
     ${E.local && html`<section class="bloque"><h2>Traer un backup desde otro equipo</h2><p>Reemplaza lo que hay en este computador por el contenido del archivo. Lo actual se guarda aparte por si lo necesitas.</p>${boton('traer', 'Elegir archivo de backup')}</section>`}
     <section class="bloque"><h2>Respaldo automático</h2><p>${r.fecha ? `El último se hizo el ${momento(r.fecha)}. Hay ${r.cantidad} guardados en este computador.` : 'El primero se hará solo en unos minutos.'}${r.extra && r.extra_fecha ? ` En la segunda carpeta: ${momento(r.extra_fecha)}.` : ''}</p>${(r.error || r.extra_error) && html`<p class="error" style="margin-bottom:1rem">El último respaldo falló${r.extra_error ? ' en la segunda carpeta' : ''}: ${r.error || r.extra_error}</p>`}
@@ -632,12 +636,17 @@ function traerBackup() {
     <div data-conflicto></div><p class="suave">Después entrarás con el mismo usuario y clave que usas ${E.movil ? 'en el computador' : 'en el otro equipo'}. Los cambios no se copian solos entre equipos: antes de seguir en el otro, haz un backup aquí y cárgalo allá.</p>${botones(E.movil ? 'Cargar backup' : 'Traer backup')}</form>`);
   alEnviar($('form', c), async (d, f) => {
     const r = await api('POST', '/respaldo/recuperar' + (d.aceptar ? '?aceptar=1' : ''), f.elements.archivo.files[0]);
-    E.usuario = null; await arrancar();
+    E.usuario = null; if (r.curso_n) fijarCurso(r.curso_n); await arrancar();
     abrir('Backup recuperado', html`<p>${r.curso}: ${plural(r.movimientos, 'movimiento', 'movimientos')}, ${plural(r.comprobantes, 'comprobante', 'comprobantes')} y un saldo de ${pesos(r.saldo)}.</p>${r.problemas.length ? html`<div class="error"><strong>Revisa estas diferencias, que ya venían en el backup:</strong><ul>${r.problemas.map((p) => html`<li>${p}</li>`)}</ul></div>` : html`<p>Se revisó completo y no hay diferencias. Entra con tu usuario y clave de siempre.</p>`}<div class="acciones">${boton('cerrar', 'Continuar', 'p')}</div>`);
   });
   // Lo que se perdería se muestra antes de reemplazar.
   $('form', c).addEventListener('change', (e) => { if (e.target.name === 'archivo') $('[data-conflicto]', c).innerHTML = ''; });
-  $('form', c).addEventListener('rechazo', ({ detail: { conflicto: x } }) => {
+  $('form', c).addEventListener('rechazo', ({ detail: { conflicto: x, otro_curso: otro, curso_nuevo: nuevo } }) => {
+    if (otro) $('[data-conflicto]', c).innerHTML = html`<div class="archivos"><p>Para cargarlo, abre ese curso y repite este paso allí.</p>${boton('ir-curso', `Abrir ${otro.curso}`, '', otro.n)}</div>`;
+    if (nuevo) {
+      $('[data-conflicto]', c).innerHTML = html`<div class="archivos"><p>Puedes agregarlo como otro curso. ${E.config.curso ?? 'El curso actual'} queda igual.</p><button type="button" class="b" data-agregar>Agregar ${nuevo} como otro curso</button></div>`;
+      $('[data-agregar]', c).addEventListener('click', () => { const v = CURSO; CURSO = 'nuevo'; const f = $('form', c); f.addEventListener('rechazo', () => { CURSO = v; }, { once: true }); f.requestSubmit(); });
+    }
     if (!x) return;
     const que = (h) => `${HECHO[h.accion] ?? h.accion} ${h.entidad}${h.entidad_id && h.entidad === 'movimiento' ? ' N° ' + h.entidad_id : ''}${h.despues?.descripcion ? ': ' + h.despues.descripcion : h.despues?.nombre ?? h.antes?.nombre ? ': ' + (h.despues?.nombre ?? h.antes.nombre) : ''}${h.despues?.monto ? ', ' + pesos(h.despues.monto) : ''}`;
     $('[data-conflicto]', c).innerHTML = html`<div class="archivos" style="display:grid;gap:.8rem"><strong>${x.misma_historia ? 'Esto dejaría de estar en este equipo:' : 'El archivo es de otra tesorería o empezó por separado. Esto dejaría de estar en este equipo:'}</strong><ul class="lista">${x.cambios.map((h) => html`<li>${momento(h.fecha_hora)}, ${h.usuario}. ${que(h)}</li>`)}</ul>${x.cantidad > x.cambios.length ? html`<p class="suave">Y ${x.cantidad - x.cambios.length} más.</p>` : ''}
@@ -651,7 +660,7 @@ async function vCelular() {
   const a = await leer('/celular/app');
   const app = html`${cabecera('Usar en el celular')}<section class="bloque" style="margin-top:0"><h2>Instala la aplicación en tu celular</h2><div class="dos"><ol class="pasos">
       <li>Con la cámara del celular, escanea este código y abre el enlace en Chrome.</li><li>Abre el menú de Chrome y toca <strong>Instalar aplicación</strong>. En iPhone, usa Safari: <strong>Compartir</strong> y luego <strong>Agregar a inicio</strong>.</li>
-      <li>En este computador, haz un backup y pásalo al celular por Drive, correo o cable. <a href="/api/respaldo.zip" download>Hacer backup</a></li><li>Abre la aplicación desde su ícono y toca <strong>Cargar el backup</strong>.</li></ol><div class="qr">${new Crudo(a.qr)}<p class="suave">${a.direccion}</p></div></div>
+      <li>En este computador, haz un backup y pásalo al celular por Drive, correo o cable. <a href="${enCurso('/api/respaldo.zip')}" download>Hacer backup</a></li><li>Abre la aplicación desde su ícono y toca <strong>Cargar el backup</strong>.</li></ol><div class="qr">${new Crudo(a.qr)}<p class="suave">${a.direccion}</p></div></div>
       <p>Funciona sin internet y sin este computador. Como cada equipo guarda su propia copia, registra en uno solo a la vez. Para cambiar de equipo, haz un backup en el que usaste y cárgalo en el otro.</p></section>`;
   if (E.demo) return app;
   const e = ultimoCelular ?? await leer('/celular');
@@ -673,6 +682,7 @@ async function vAjustes(_s, main) {
   const [u, c] = await Promise.all([leer('/usuarios'), leer('/categorias')]);
   main.innerHTML = html`${cabecera('Ajustes')}
     <section class="bloque" style="margin-top:0"><h2>Curso</h2><form id="config" class="cuerpo" style="padding:0;display:grid;gap:1rem"><div class="rejilla">${nivelYLetra(E.config.nivel, E.config.letra)}${campo('Año escolar', html`<input name="anio" required value="${E.config.anio}" inputmode="numeric" maxlength="4" ${E.anios.length > 1 ? new Crudo('readonly') : ''}>`, E.anios.length > 1 ? 'Para ver otro año, elígelo en el menú.' : 'Cámbialo solo si está mal escrito. Para avanzar al año siguiente, entra a Años.')}${campo('Colegio', html`<input name="colegio" required value="${E.config.colegio}">`, '', 'todo')}</div><p class="error" role="alert" hidden></p><div class="fila"><button class="b p">Guardar ajustes</button></div></form></section>
+    ${E.local && !E.demo ? html`<section class="bloque"><div class="fila entre"><h2>Cursos en este ${E.movil ? 'celular' : 'computador'}</h2>${boton('agregar-curso', 'Agregar otro curso', 'chico')}</div><p>Cada curso tiene sus propios usuarios, claves, alumnos, dinero y backups. No se mezclan.</p><ul class="lista">${E.cursos.map((k) => html`<li class="fila entre"><span><strong>${k.curso}</strong> <span class="suave">${[k.colegio, k.anio].filter(Boolean).join(', ')}</span></span>${k.n === E.curso_n ? html`<span class="fila"><span class="ficha">Lo estás viendo</span>${boton('quitar-curso', 'Quitar', 'chico peligro')}</span>` : boton('ir-curso', 'Abrir', 'chico', k.n)}</li>`)}</ul></section>` : ''}
     <section class="bloque"><div class="fila entre"><h2>Usuarios</h2>${boton('nuevo-usuario', 'Agregar usuario', 'chico')}</div><table><tbody>${u.map((x) => html`<tr><td>${x.nombre}${!x.activo && html` <span class="ficha">Desactivado</span>`}<div class="suave">${x.usuario}</div></td><td>${PERFILES[x.rol]}</td><td class="der">${boton('editar-usuario', 'Editar', 'chico', x.id)}</td></tr>`)}</tbody></table></section>
     <section class="bloque"><div class="fila entre"><h2>Categorías</h2>${boton('nueva-categoria', 'Agregar categoría', 'chico')}</div><div class="dos" style="grid-template-columns:repeat(auto-fit,minmax(min(100%,320px),1fr))">${[['ingreso', 'Ingresos'], ['gasto', 'Gastos']].map(([t, n]) => html`<div data-lote><h3>${n}</h3>${barraLote('categorias', [['eliminar', 'Eliminar', 'peligro']])}<ul class="lista">${c.filter((x) => x.tipo === t).map((x) => html`<li class="fila entre"><span>${casilla(x.id, x.nombre, !x.es_cuota && x.nombre !== 'Saldo inicial')}${x.nombre}${!x.activa && html` <span class="ficha">Desactivada</span>`}</span>${x.nombre === 'Saldo inicial' ? '' : boton('editar-categoria', 'Editar', 'chico', x.id)}</li>`)}</ul></div>`)}</div></section>`;
   const guardar = async (d) => { await api('PUT', '/configuracion', { ...d, respaldo_extra: E.config.respaldo_extra }); E = await leer('/estado'); avisar('Ajustes guardados'); mostrar(); };
@@ -729,7 +739,7 @@ const HACER = {
   'nuevo-plan': () => formPlan(), 'editar-plan': formPlan, 'nuevo-usuario': () => formUsuario(), 'editar-usuario': formUsuario, 'nueva-categoria': () => formCategoria(), 'editar-categoria': formCategoria,
   mas: () => vHistorial.traer(false),
   verificar: async () => { const v = await leer('/verificar'); $('#verificacion').innerHTML = v.correcto ? html`<p class="ficha bien" style="padding:.7rem 1rem;white-space:normal;margin-top:.5rem">Todo en orden. Se revisaron ${v.registros} registros, ${v.movimientos} movimientos y ${v.comprobantes} comprobantes.</p>` : html`<div class="error"><strong>Se encontraron diferencias:</strong><ul>${v.problemas.map((p) => html`<li>${p}</li>`)}</ul></div>`; },
-  traer: traerBackup,
+  traer: traerBackup, 'cambiar-curso': () => abrirCurso(''), 'ir-curso': (n) => abrirCurso(n), 'agregar-curso': () => abrirCurso('nuevo'), 'quitar-curso': quitarCurso,
   'desde-cero': () => { arrancar.desdeCero = true; return arrancar(); },
   'celular-revisar': () => mostrar(),
   'celular-activar': async () => { avisar('Activando. Puede tardar unos segundos.'); ultimoCelular = await api('POST', '/celular'); await mostrar(); },
@@ -752,21 +762,40 @@ new MutationObserver(() => document.querySelectorAll('.rueda table:not(.movs, .f
 })).observe(document.body, { childList: true, subtree: true });
 
 // ---------- Entrada ----------
+async function abrirCurso(n) { cerrar(); fijarCurso(n); if (location.hash) history.replaceState(null, '', location.pathname); await arrancar(); }
+function quitarCurso() {
+  const c = abrir(`Quitar ${E.config.curso}`, html`<form class="cuerpo" style="padding:0"><p><strong>${E.config.curso}</strong> de ${E.config.colegio} dejará de aparecer, con todos sus años, alumnos y movimientos. ${E.cursos.length > 1 ? 'Los demás cursos no cambian.' : ''}</p>
+    <p>${E.movil ? 'Se borrará de este celular y no se puede deshacer. Haz antes un backup por si lo necesitas.' : 'Sus archivos no se borran: quedan en una carpeta aparte, dentro de los datos de la aplicación. Para poder volver a cargarlo, haz antes un backup.'}</p><div><a class="b" href="${enCurso('/api/respaldo.zip')}" download>Hacer backup</a></div>
+    ${campo('Para confirmar, escribe el nombre del curso', html`<input name="nombre" required autocomplete="off" placeholder="${E.config.curso}">`)}${botones('Quitar curso')}</form>`);
+  $('button.p', c).classList.add('peligro');
+  alEnviar($('form', c), async (d) => { const n = E.config.curso; await api('POST', '/cursos/quitar', d); await abrirCurso(''); avisar(`Quitaste ${n}`); });
+}
+function elegirCurso() {
+  document.title = 'Tesorería del curso';
+  $('#app').innerHTML = html`<div class="puerta"><div class="hoja"><h1>¿Qué curso quieres abrir?</h1><div class="cursos">${E.cursos.map((k) => html`<button type="button" class="b" data-hacer="ir-curso" data-id="${k.n}" ${k.error ? new Crudo('disabled') : ''}><strong>${k.curso}</strong><span>${k.error ? 'No se pudo abrir. Recupera uno de sus respaldos.' : `${k.colegio}, ${k.anio}`}</span></button>`)}</div>${E.local && html`<div class="fila">${boton('agregar-curso', 'Agregar otro curso')}</div>`}</div></div>`;
+}
 async function arrancar() {
-  try { E = await leer('/estado'); } catch (e) { $('#app').innerHTML = html`<div class="puerta"><div class="hoja"><h1>Tesorería del curso</h1><p>${e.message}</p></div></div>`; return; }
+  try {
+    E = await leer('/estado');
+    // Al abrir la aplicación se elige el curso. Con uno solo, se entra directo.
+    if (!CURSO && E.cursos.length > 1) { E.usuario = null; return elegirCurso(); }
+    if (!CURSO && E.cursos.length === 1) { const { n } = E.cursos[0]; CURSO = sessionStorage.curso = String(n); if (n !== E.curso_n) E = await leer('/estado'); }
+  } catch (e) {
+    if (e.curso_perdido && CURSO) { fijarCurso(''); return arrancar(); } $('#app').innerHTML = html`<div class="puerta"><div class="hoja"><h1>Tesorería del curso</h1><p>${e.message}</p></div></div>`; return; }
   if (E.usuario) return mostrar();
   document.title = 'Tesorería del curso';
-  const nuevo = !E.iniciado;
+  const nuevo = !E.iniciado, otro = CURSO === 'nuevo' && E.cursos.length > 0;
+  const volver = otro ? boton('cambiar-curso', 'Volver') : '';
   if (nuevo && E.movil && !arrancar.desdeCero) {
-    $('#app').innerHTML = html`<div class="puerta"><div class="hoja"><h1>Tesorería del curso</h1><p>Esta aplicación funciona sola en tu celular, sin internet. Los datos quedan guardados aquí y no se envían a ninguna parte.</p><p>En el computador, usa <strong>Hacer backup</strong> y pasa el archivo a este celular por Drive, correo o cable.</p><div class="fila">${boton('traer', 'Cargar el backup', 'p')}${boton('desde-cero', 'Empezar una tesorería nueva')}</div></div></div>`;
+    $('#app').innerHTML = html`<div class="puerta"><div class="hoja"><h1>${otro ? 'Agregar otro curso' : 'Tesorería del curso'}</h1>${otro ? html`<p>Tendrá sus propios usuarios, claves y datos, separados de los demás cursos.</p>` : html`<p>Esta aplicación funciona sola en tu celular, sin internet. Los datos quedan guardados aquí y no se envían a ninguna parte.</p>`}<p>En el computador, usa <strong>Hacer backup</strong> y pasa el archivo a este celular por Drive, correo o cable.</p><div class="fila">${boton('traer', 'Cargar el backup', 'p')}${boton('desde-cero', 'Empezar una tesorería nueva')}${volver}</div></div></div>`;
     return;
   }
-  $('#app').innerHTML = html`<div class="puerta"><div class="hoja"><h1>${nuevo ? 'Prepara la tesorería de tu curso' : 'Tesorería del curso'}</h1><form>
+  $('#app').innerHTML = html`<div class="puerta"><div class="hoja"><h1>${otro ? 'Agregar otro curso' : nuevo ? 'Prepara la tesorería de tu curso' : E.demo ? 'Tesorería del curso' : `Tesorería ${E.cursos.find((k) => k.n === E.curso_n)?.curso ?? 'del curso'}`}</h1>${otro ? html`<p>Tendrá sus propios usuarios, claves y datos, separados de los demás cursos.</p>` : ''}<form>
     ${nuevo ? html`<div class="rejilla">${nivelYLetra(null, '')}${campo('Año escolar', html`<input name="anio" required inputmode="numeric" maxlength="4" value="${E.hoy.slice(0, 4)}">`)}${campo('Colegio', html`<input name="colegio" required maxlength="120">`, '', 'todo')}<div class="todo">${campoSaldo()}</div>${campo('Tu nombre', html`<input name="nombre" required maxlength="80" autocomplete="name">`, '', 'todo')}${campo('Usuario para entrar', html`<input name="usuario" required maxlength="40" autocomplete="username">`, 'Sin espacios ni tildes.')}${campo('Clave', html`<input type="password" name="clave" required minlength="8" autocomplete="new-password">`, 'Al menos 8 caracteres.')}</div>`
       : html`${E.demo && html`<p>Datos de ejemplo. Usuario: demo. Clave: demo1234</p>`}${campo('Usuario', html`<input name="usuario" required autocomplete="username" autofocus>`)}${campo('Clave', html`<input type="password" name="clave" required autocomplete="current-password">`)}<label class="marca"><input type="checkbox" name="recordar" value="1" checked>Mantener la sesión abierta en este equipo</label>`}
-    <p class="error" role="alert" hidden></p><div class="fila"><button class="b p">${nuevo ? 'Crear tesorería' : 'Entrar'}</button>${nuevo && boton('traer', 'Traer un backup de otro equipo')}</div></form></div></div>`;
+    <p class="error" role="alert" hidden></p><div class="fila"><button class="b p">${nuevo ? 'Crear tesorería' : 'Entrar'}</button>${nuevo && boton('traer', 'Traer un backup de otro equipo')}${volver}${!nuevo && E.cursos.length > 1 ? boton('cambiar-curso', 'Cambiar de curso') : ''}${!nuevo && E.cursos.length === 1 && E.local && !E.demo ? boton('agregar-curso', 'Agregar otro curso') : ''}</div></form></div></div>`;
   prepararMontos($('#app'));
-  alEnviar($('form'), async (d) => { await api('POST', nuevo ? '/inicio' : '/entrar', nuevo ? { ...d, saldo_inicial: saldoDe(d) } : d); await arrancar(); });
+  alEnviar($('form'), async (d) => { const r = await api('POST', nuevo ? '/inicio' : '/entrar', nuevo ? { ...d, saldo_inicial: saldoDe(d) } : d); if (nuevo) fijarCurso(r.curso_n); await arrancar(); });
 }
 arrancar();
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
