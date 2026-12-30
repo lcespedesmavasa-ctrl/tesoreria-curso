@@ -185,3 +185,7 @@ ol + *, .dos + p { margin-top: 1rem; }
   .fichas td:not([data-titulo]):not(:first-child) { justify-content: flex-end; }
 }
 @media (max-width: 640px) { .fichas td:has(> :nth-child(3)), .fichas td:has(> * > :nth-child(3)) { justify-content: flex-start; gap: .4rem; } .fichas td:has(> :nth-child(3))::before, .fichas td:has(> * > :nth-child(3))::before { flex-basis: 100%; } }
+.de-persona { display: flex; align-items: center; gap: .4rem; flex-wrap: wrap; justify-content: flex-end; } dialog .de-persona { justify-content: flex-start; }
+.lado .curso select { margin-top: .6rem; background: var(--marino-2); color: #fff; border-color: #6f82a8; font: 1rem "Segoe UI", sans-serif; } .lado .curso option { background: #fff; color: var(--tinta); }
+.demo.cerrado { background: #dfe6f1; color: var(--marino); } .demo a { color: inherit; font-weight: 600; } td.neg { color: var(--mal); } .hoja dt small { font-size: .82rem; }
+@media (max-width: 860px) { .marco { grid-template-rows: auto 1fr; } }

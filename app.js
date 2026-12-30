@@ -19,9 +19,14 @@ const PERFILES = { tesorero: 'Tesorero: puede hacer todo', ayudante: 'Ayudante: 
 let E = {}; // estado general
 const soy = (...r) => r.includes(E.usuario?.rol);
 const esTesorero = () => soy('tesorero');
+const edita = (...r) => E.periodo?.estado !== 'cerrado' && soy(...r); // un año cerrado solo se consulta
 
 // ---------- Comunicación ----------
+// Año en que se está trabajando. Va en cada petición; al abrir de nuevo se parte por el año en curso.
+let ANIO = Number(sessionStorage.anio) || 0;
+const conAnio = (r, anio = ANIO) => (!anio || /[?&]anio=/.test(r) ? r : `${r}${r.includes('?') ? '&' : '?'}anio=${anio}`);
 async function api(metodo, ruta, cuerpo, cabeceras = {}) {
+  ruta = conAnio(ruta);
   let r;
   const pedir = window.MOTOR?.fetch ?? fetch; // en la aplicación del celular responde el propio equipo
   try {
@@ -32,7 +37,7 @@ async function api(metodo, ruta, cuerpo, cabeceras = {}) {
     });
   } catch { throw new Error(E?.local === false ? 'Sin conexión con el computador. Revisa que esté encendido y que Tailscale esté conectado en este celular.' : 'La aplicación no responde. Ábrela de nuevo desde su ícono.'); }
   const d = await r.json().catch(() => ({}));
-  if (r.ok) return d;
+  if (r.ok) { if (d.periodo && ruta.startsWith('/estado')) ANIO = d.periodo.anio; return d; }
   if (r.status === 401 && E.usuario) { E.usuario = null; cerrar(); arrancar(); }
   throw Object.assign(new Error(d.error ?? 'Ocurrió un problema inesperado.'), d);
 }
@@ -115,7 +120,7 @@ document.addEventListener('focusin', (e) => { if (e.target.dataset?.tip) { const
 document.addEventListener('focusout', () => { tip.hidden = true; });
 
 // ---------- Marco ----------
-const VISTAS = { inicio: ['Inicio', vInicio], movimientos: ['Movimientos', vMovimientos], cuotas: ['Alumnos y cuotas', vCuotas], rendicion: ['Rendición', vRendicion], proyecciones: ['Proyecciones', vProyecciones], historial: ['Historial', vHistorial], respaldos: ['Respaldos', vRespaldos], celular: ['Usar en el celular', vCelular], ajustes: ['Ajustes', vAjustes] };
+const VISTAS = { inicio: ['Inicio', vInicio], movimientos: ['Movimientos', vMovimientos], cuotas: ['Alumnos y cuotas', vCuotas], rendicion: ['Rendición', vRendicion], proyecciones: ['Proyecciones', vProyecciones], anios: ['Años', vAnios], historial: ['Historial', vHistorial], respaldos: ['Respaldos', vRespaldos], celular: ['Usar en el celular', vCelular], ajustes: ['Ajustes', vAjustes] };
 let turno = 0;
 async function mostrar() {
   if (!E.usuario) return;
@@ -123,30 +128,34 @@ async function mostrar() {
   const visibles = Object.entries(VISTAS).filter(([k]) => (esTesorero() || !['ajustes', 'respaldos', 'celular'].includes(k)) && (k !== 'celular' || (E.local && !E.movil)));
   const clave = visibles.some(([k]) => k === v) ? v : 'inicio';
   $('#app').innerHTML = html`<div class="marco"><div class="lado">
-    <div class="curso">${E.config.curso}<small>${E.config.colegio}, ${E.config.anio}</small></div>
+    <div class="curso">${E.config.curso}<small>${E.config.colegio}${E.anios.length > 1 ? '' : `, ${E.config.anio}`}</small>${E.anios.length > 1 ? html`<select id="anio" aria-label="Año que quieres ver">${opciones([...E.anios].reverse().map((p) => [p.anio, `${p.anio}: ${p.curso}`]), E.periodo.anio)}</select>` : ''}</div>
     <nav aria-label="Secciones">${visibles.map(([k, [t]]) => html`<a href="#${k}" ${k === clave ? new Crudo('aria-current="page"') : ''}>${t}</a>`)}</nav>
-    <div class="pie"><div>${E.usuario.nombre}</div><button type="button" data-hacer="salir">Salir</button></div></div><div class="zona-main">${E.demo && html`<div class="demo">Estás probando con datos de ejemplo. Nada de esto afecta la tesorería real.</div>`}<main></main></div></div>`;
+    <div class="pie"><div>${E.usuario.nombre}</div><button type="button" data-hacer="salir">Salir</button></div></div><div class="zona-main">${E.demo && html`<div class="demo">Estás probando con datos de ejemplo. Nada de esto afecta la tesorería real.</div>`}${E.periodo.estado === 'cerrado' && html`<div class="demo cerrado">El año ${E.periodo.anio} está cerrado: puedes consultarlo, pero no cambiarlo. <a href="#anios">Ver años</a></div>`}<main></main></div></div>`;
   const yo = ++turno, main = $('main');
   document.title = `${VISTAS[clave][0]} | Tesorería ${E.config.curso}`;
   try { const c = await VISTAS[clave][1](sub, main); if (yo === turno && c) { main.innerHTML = c; prepararMontos(main); } } catch (e) { if (yo === turno && E.usuario) main.innerHTML = html`<p class="error">${e.message}</p>`; }
 }
+async function elegirAnio(anio) { ANIO = sessionStorage.anio = anio; F = {}; P = null; E = await leer('/estado'); await mostrar(); }
+document.addEventListener('change', (e) => { if (e.target.id === 'anio') elegirAnio(Number(e.target.value)); });
 const cabecera = (t, ...acciones) => html`<div class="cab"><h1>${t}</h1><div class="fila">${acciones}</div></div>`;
 const boton = (accion, texto, clase = '', id = '') => html`<button type="button" class="b ${clase}" data-hacer="${accion}" data-id="${id}">${texto}</button>`;
-const registrar = () => soy('tesorero', 'ayudante') && html`${boton('nuevo-ingreso', 'Registrar ingreso', 'p')}${boton('nuevo-gasto', 'Registrar gasto', 'p')}`;
+const registrar = () => edita('tesorero', 'ayudante') && html`${boton('nuevo-ingreso', 'Registrar ingreso', 'p')}${boton('nuevo-gasto', 'Registrar gasto', 'p')}`;
 
 // ---------- Inicio ----------
 async function vInicio() {
   const r = await leer('/resumen');
-  const avisos = [];
+  const avisos = [], p = E.periodo;
+  if (esTesorero() && p.ultimo && Number(E.hoy.slice(0, 4)) > p.anio) avisos.push(html`<li><span>Ya comenzó ${p.anio + 1}. Cuando termines con ${p.anio}, pasa al año siguiente.</span><a href="#anios">Ir a Años</a></li>`);
   if (r.sin_respaldo) avisos.push(html`<li><span>${plural(r.sin_respaldo, 'gasto no tiene', 'gastos no tienen')} comprobante adjunto.</span><a href="#movimientos/sin-comprobante">Ver cuáles</a></li>`);
   if (r.cuotas.vencido) avisos.push(html`<li><span>${plural(r.cuotas.con_deuda, 'alumno tiene', 'alumnos tienen')} cuotas vencidas por ${pesos(r.cuotas.vencido)}.</span><a href="#cuotas">Ver estado de cuotas</a></li>`);
+  for (const d of r.cuotas.deudas) if (d.pendiente) avisos.push(html`<li><span>Cuotas impagas año ${d.anio}: ${pesos(d.pendiente)}, de ${plural(d.alumnos, 'alumno', 'alumnos')}.</span><a href="#cuotas">Ver quiénes</a></li>`);
   if (E.movil) { if (esTesorero() && r.respaldo.pendientes) avisos.push(html`<li><span>${plural(r.respaldo.pendientes, 'cambio está solo', 'cambios están solo')} en este celular.</span><a href="/api/respaldo.zip" download>Hacer backup</a></li>`); }
   else if (r.respaldo.error || r.respaldo.extra_error) avisos.push(html`<li><span>El último respaldo no se pudo completar.</span>${esTesorero() && html`<a href="#respaldos">Revisar respaldo</a>`}</li>`);
   else if (esTesorero() && !r.respaldo.extra && !E.demo) avisos.push(html`<li><span>Los respaldos están solo en este computador. Agrega una segunda carpeta, como un pendrive o Google Drive.</span><a href="#respaldos">Elegir carpeta</a></li>`);
   if (esTesorero() && !r.cuotas.alumnos) avisos.unshift(html`<li><span>Para cobrar cuotas, primero agrega la lista de alumnos.</span><a href="#cuotas/personas">Agregar alumnos</a></li>`);
   return html`${cabecera('Fondo del curso', registrar(), esTesorero() && html`<a class="b" href="/api/respaldo.zip" download>Hacer backup</a>`)}
-    <section class="hoja" aria-label="Saldo"><div>Saldo disponible hoy</div><div class="saldo ${r.saldo < 0 ? 'neg' : ''}">${pesos(r.saldo)}</div>
-      <dl class="cuenta"><div><dt>Ingresos ${r.anio}</dt><dd class="num">${pesos(r.total_ingresos)}</dd></div><div><dt>Gastos ${r.anio}</dt><dd class="num">${pesos(r.total_gastos)}</dd></div><div><dt>Cuotas por cobrar</dt><dd class="num">${pesos(r.cuotas.pendiente)}</dd></div></dl></section>
+    <section class="hoja" aria-label="Saldo"><div>${p.ultimo ? 'Saldo disponible hoy' : `Saldo final de ${p.anio}`}</div><div class="saldo ${r.saldo < 0 ? 'neg' : ''}">${pesos(r.saldo)}</div>
+      <dl class="cuenta"><div><dt>Saldo inicial ${r.anio}</dt><dd class="num">${pesos(r.saldo_inicial)}</dd></div><div><dt>Ingresos ${r.anio}</dt><dd class="num">${pesos(r.total_ingresos)}</dd></div><div><dt>Gastos ${r.anio}</dt><dd class="num">${pesos(r.total_gastos)}</dd></div><div><dt>Cuotas por cobrar</dt><dd class="num">${pesos(r.cuotas.pendiente)}</dd></div></dl></section>
     ${avisos.length ? html`<ul class="pendientes">${avisos}</ul>` : ''}
     <div class="dos"><section class="bloque"><h2>Ingresos y gastos de ${r.anio}</h2>${graficoMeses(r.meses)}</section>
       <section class="bloque"><h2>En qué se ha gastado</h2>${barrasCategoria(r.gastos, 'var(--gasto)', 'Aún no hay gastos este año.')}</section></div>
@@ -157,7 +166,7 @@ function celdaComprobante(m) {
   if (m.estado === 'anulado') return html`<span class="ficha mal">Anulado</span>`;
   if (m.comprobantes) return html`<button type="button" class="b chico" data-hacer="ver-boletas" data-id="${m.id}">${m.comprobantes === 1 ? 'Ver comprobante' : `Ver ${m.comprobantes} comprobantes`}</button>`;
   if (m.tipo !== 'gasto') return '';
-  return soy('tesorero', 'ayudante') ? html`<button type="button" class="b chico falta" data-hacer="ver-movimiento" data-id="${m.id}">Falta, adjuntar</button>` : html`<span class="ficha ojo">Falta</span>`;
+  return edita('tesorero', 'ayudante') ? html`<button type="button" class="b chico falta" data-hacer="ver-movimiento" data-id="${m.id}">Falta, adjuntar</button>` : html`<span class="ficha ojo">Falta</span>`;
 }
 function tablaMov(l, vacio = 'Todavía no hay movimientos. Registra el primer ingreso para comenzar.') {
   if (!l.length) return html`<p class="vacio">${vacio}</p>`;
@@ -191,31 +200,32 @@ async function vMovimientos(sub, main) {
       const c = await leer('/movimientos?' + new URLSearchParams(f));
       if (yo !== n || !z.isConnected) return;
       const l = c.filas.filter((m) => !sin || (!m.comprobantes && m.estado === 'vigente'));
-      const s = (t) => l.filter((m) => m.tipo === t && m.estado === 'vigente').reduce((x, m) => x + m.monto, 0);
-      z.innerHTML = html`<p class="suave">${plural(l.length, 'movimiento', 'movimientos')}. Ingresos: ${pesos(s('ingreso'))}. Gastos: ${pesos(s('gasto'))}. Los más recientes van primero.</p>${tablaMov(l.reverse(), 'Ningún movimiento coincide con estos filtros.')}`;
+      const s = (t) => l.filter((m) => m.tipo === t && m.estado === 'vigente' && !m.es_inicial).reduce((x, m) => x + m.monto, 0);
+      z.innerHTML = html`<p class="suave">Saldo inicial ${E.periodo.anio}: ${pesos(E.periodo.saldo_inicial)}${E.periodo.viene_de && `, que viene de ${E.periodo.viene_de}`}. ${plural(l.length, 'movimiento', 'movimientos')}. Ingresos: ${pesos(s('ingreso'))}. Gastos: ${pesos(s('gasto'))}. Los más recientes van primero.</p>${tablaMov(l.reverse(), 'Ningún movimiento coincide con estos filtros.')}`;
     } catch (e) { z.innerHTML = html`<p class="error">${e.message}</p>`; }
   };
   $('#filtros').addEventListener('input', () => { clearTimeout(cargar.t); cargar.t = setTimeout(cargar, 200); });
   $('#filtros').addEventListener('submit', (e) => { e.preventDefault(); cargar(); });
   await cargar();
-  if (['gasto', 'ingreso'].includes(sub) && soy('tesorero', 'ayudante')) { history.replaceState(null, '', '#movimientos'); await formMovimiento(sub); }
+  if (['gasto', 'ingreso'].includes(sub) && edita('tesorero', 'ayudante')) { history.replaceState(null, '', '#movimientos'); await formMovimiento(sub); }
 }
 
 async function formMovimiento(tipo, previo = null, inicial = {}) {
   const [cats, personas, grupos, est] = await Promise.all([leer('/categorias'), leer('/personas'), leer('/grupos'), leer('/alumnos')]);
   const m = previo ?? { fecha: E.hoy, forma_pago: 'Transferencia', alcance: 'curso', ...inicial };
-  const propias = cats.filter((c) => c.tipo === tipo && (c.activa || c.nombre === m.categoria));
+  const propias = cats.filter((c) => c.tipo === tipo && (c.activa || c.nombre === m.categoria) && (c.nombre !== 'Saldo inicial' || c.nombre === m.categoria));
   const cuota = propias.find((c) => c.es_cuota)?.nombre;
-  const alumnos = personas.filter((p) => p.tipo === 'alumno' && (p.activo || p.id === m.persona_id));
+  const deudas = (id) => (est.alumnos.find((a) => a.id === id)?.deudas ?? []).filter((d) => d.pendiente || d.anio === m.cuota_anio);
+  const alumnos = personas.filter((p) => p.tipo === 'alumno' && (p.activo || p.id === m.persona_id || deudas(p.id).length));
   const otros = personas.filter((p) => p.activo || p.id === m.persona_id);
   const tipos = { alumno: 'Alumnos', apoderado: 'Apoderados', profesor: 'Profesores' };
-  const c = abrir(previo ? `Corregir movimiento N° ${previo.id}` : tipo === 'ingreso' ? 'Registrar ingreso' : 'Registrar gasto', html`<form class="cuerpo" style="padding:0"><div class="rejilla">
+  const c = abrir(previo ? `Corregir movimiento N° ${previo.id}` : `Registrar ${tipo}${E.anios.length > 1 ? ` en ${E.periodo.anio}` : ''}`, html`<form class="cuerpo" style="padding:0"><div class="rejilla">
     ${campo('Monto en pesos', html`<input class="monto" name="monto" value="${m.monto}" required placeholder="0">`)}${campo('Fecha', html`<input type="date" name="fecha" value="${m.fecha}" max="${E.hoy}" required>`)}
     ${campo('Categoría', html`<select name="categoria" required>${opciones([['', 'Elige una categoría'], ...propias.map((x) => [x.nombre, x.nombre]), ['*', 'Otra (escribir)']], m.categoria)}</select>`)}
     ${campo('Forma de pago', html`<select name="forma_pago">${opciones(E.formas_pago.map((x) => [x, x]), m.forma_pago)}</select>`)}
     <div data-si="otra" class="todo">${campo('Nombre de la nueva categoría', html`<input name="categoria_nueva" maxlength="60">`)}</div>
     <div data-si="cuota" class="todo rejilla">${campo('Alumno', html`<select name="alumno_id">${opciones([['', 'Elige un alumno'], ...alumnos.map((x) => [x.id, x.nombre])], m.persona_id)}</select>`)}
-      ${campo('Apoderado que paga', html`<select name="apoderado_id"></select>`)}<div class="todo suave" data-deuda></div></div>
+      ${campo('Apoderado que paga', html`<select name="apoderado_id"></select>`)}<div data-si="deuda" class="todo">${campo('Qué cuotas paga', html`<select name="cuota_anio"></select>`)}</div><div class="todo suave" data-deuda></div></div>
     ${campo('Descripción', html`<input name="descripcion" value="${m.descripcion}" maxlength="300" placeholder="${tipo === 'gasto' ? 'Por ejemplo: torta para la convivencia' : 'Por ejemplo: rifa de mayo'}">`, '', 'todo')}
     <div data-si="normal" class="todo rejilla">${campo(tipo === 'gasto' ? 'Proveedor o beneficiario' : 'Origen', html`<input name="contraparte" value="${m.es_cuota ? '' : m.contraparte}" maxlength="120" placeholder="${tipo === 'gasto' ? 'A quién se le pagó' : 'De dónde viene el dinero'}">`)}
       ${campo('Corresponde a', html`<select name="alcance">${opciones([['curso', 'Todo el curso'], ['grupo', 'Un grupo'], ['persona', 'Una persona']], m.es_cuota ? 'curso' : m.alcance)}</select>`)}
@@ -227,6 +237,7 @@ async function formMovimiento(tipo, previo = null, inicial = {}) {
   const f = $('form', c), x = f.elements;
   const pendientes = previo ? [] : prepararSelector(f);
   permitirNegativo(f);
+  let mostrado = null;
   const refrescar = () => {
     const esCuota = x.categoria.value && x.categoria.value === cuota;
     const ver = { otra: x.categoria.value === '*', cuota: esCuota, normal: !esCuota, persona: x.alcance.value === 'persona', grupo: x.alcance.value === 'grupo' };
@@ -238,7 +249,13 @@ async function formMovimiento(tipo, previo = null, inicial = {}) {
     const aps = al ? personas.filter((p) => al.apoderados.includes(p.id) || (p.id === m.apoderado_id && al.id === m.persona_id)) : [];
     x.apoderado_id.innerHTML = html`${opciones(aps.length ? aps.map((p) => [p.id, p.nombre]) : [['', al ? 'Este alumno no tiene apoderado' : 'Elige primero al alumno']], antes)}`;
     const e = al && est.alumnos.find((a) => a.id === al.id);
-    $('[data-deuda]', f).textContent = !al ? '' : !aps.length ? 'Agrega su apoderado en Alumnos y cuotas para poder registrar el pago.' : !e?.pendiente ? 'No tiene cuotas pendientes. El pago quedará a su favor.' : `Debe ${pesos(e.pendiente)}${e.vencido ? `, de los cuales ${pesos(e.vencido)} están vencidos` : ''}. El pago cubre primero la cuota más antigua.`;
+    const ds = al ? deudas(al.id) : [];
+    if (al?.id !== mostrado) {
+      mostrado = al?.id;
+      x.cuota_anio.innerHTML = html`${opciones([['', `Cuotas ${E.periodo.anio}${e?.pendiente ? `, debe ${pesos(e.pendiente)}` : ''}`], ...ds.map((d) => [d.anio, `Cuotas impagas año ${d.anio}, debe ${pesos(d.pendiente)}`])], m.persona_id === al?.id && previo ? m.cuota_anio : e?.pendiente ? '' : ds[0]?.anio)}`;
+    }
+    $('[data-si=deuda]', f).hidden = !ds.length;
+    $('[data-deuda]', f).textContent = !al ? '' : x.cuota_anio.value ? `El pago se descuenta de lo que quedó debiendo en ${x.cuota_anio.value} y no de las cuotas de ${E.periodo.anio}.` : !aps.length ? 'Agrega su apoderado en Alumnos y cuotas para poder registrar el pago.' : !e?.pendiente ? 'No tiene cuotas pendientes. El pago quedará a su favor.' : `Debe ${pesos(e.pendiente)}${e.vencido ? `, de los cuales ${pesos(e.vencido)} están vencidos` : ''}. El pago cubre primero la cuota más antigua.`;
   };
   f.addEventListener('change', refrescar); refrescar();
   if (!previo) x.monto.focus();
@@ -246,7 +263,7 @@ async function formMovimiento(tipo, previo = null, inicial = {}) {
   alEnviar(f, async (d) => {
     const esCuota = d.categoria === cuota;
     const datos = { tipo, fecha: d.fecha, monto: numeroDe(d.monto), categoria: d.categoria === '*' ? d.categoria_nueva : d.categoria, forma_pago: d.forma_pago, descripcion: d.descripcion, contraparte: d.contraparte, alcance: d.alcance,
-      persona_id: Number(esCuota ? d.alumno_id : d.persona_id) || null, grupo_id: Number(d.grupo_id) || null, apoderado_id: Number(d.apoderado_id) || null, ...conNegativo(d) };
+      persona_id: Number(esCuota ? d.alumno_id : d.persona_id) || null, grupo_id: Number(d.grupo_id) || null, apoderado_id: Number(d.apoderado_id) || null, cuota_anio: esCuota ? Number(d.cuota_anio) || null : null, ...conNegativo(d) };
     if (previo) { await api('PUT', '/movimientos/' + previo.id, { ...datos, motivo: d.motivo, version: previo.version }); avisar('Corrección guardada'); await mostrar(); return verMovimiento(previo.id); }
     creado = (await api('POST', '/movimientos', datos)).id;
     const fallas = await subir(creado, pendientes);
@@ -293,26 +310,26 @@ async function subir(id, archivos) {
   }
   return fallas;
 }
-const CAMPOS = { fecha: 'Fecha', monto: 'Monto', categoria: 'Categoría', forma_pago: 'Forma de pago', descripcion: 'Descripción', contraparte: 'Origen o proveedor', alcance: 'Corresponde a', persona: 'Persona', grupo: 'Grupo', apoderado: 'Apoderado', nombre: 'Nombre', telefono: 'Teléfono', correo: 'Correo', activo: 'Activo', activa: 'Activa', vencimiento: 'Vencimiento', estado: 'Estado', apoderados: 'Apoderados', rol: 'Perfil', curso: 'Curso', colegio: 'Colegio', anio: 'Año', respaldo_extra: 'Segunda carpeta de respaldo', cuotas_futuras_eximidas: 'Cuotas futuras eximidas', tipo: 'Tipo', alumno: 'Alumno', cuota: 'Cuota', alumnos: 'Alumnos', retirado: 'Retirado' };
-const valor = (k, v) => (v === null || v === undefined || v === '' ? 'vacío' : k === 'monto' ? pesos(v) : ['fecha', 'vencimiento'].includes(k) ? fecha(v) : ['activo', 'activa', 'retirado'].includes(k) ? (v ? 'sí' : 'no') : Array.isArray(v) ? v.join(', ') || 'ninguno' : v);
+const CAMPOS = { fecha: 'Fecha', monto: 'Monto', categoria: 'Categoría', forma_pago: 'Forma de pago', descripcion: 'Descripción', contraparte: 'Origen o proveedor', alcance: 'Corresponde a', persona: 'Persona', grupo: 'Grupo', apoderado: 'Apoderado', nombre: 'Nombre', telefono: 'Teléfono', correo: 'Correo', activo: 'Activo', activa: 'Activa', vencimiento: 'Vencimiento', estado: 'Estado', apoderados: 'Apoderados', rol: 'Perfil', curso: 'Curso', colegio: 'Colegio', anio: 'Año', respaldo_extra: 'Segunda carpeta de respaldo', cuotas_futuras_eximidas: 'Cuotas futuras eximidas', cuotas_quitadas: 'Cuotas quitadas', cuota_anio: 'Paga cuotas impagas del año', saldo: 'Saldo', saldo_inicial: 'Saldo inicial', saldo_final: 'Saldo final', tipo: 'Tipo', alumno: 'Alumno', cuota: 'Cuota', alumnos: 'Alumnos', retirado: 'Retirado' };
+const valor = (k, v) => (v === null || v === undefined || v === '' ? 'vacío' : ['monto', 'saldo', 'saldo_inicial', 'saldo_final'].includes(k) ? pesos(v) : ['fecha', 'vencimiento'].includes(k) ? fecha(v) : ['activo', 'activa', 'retirado'].includes(k) ? (v ? 'sí' : 'no') : Array.isArray(v) ? v.join(', ') || 'ninguno' : v);
 function cambios(h) {
   const a = h.antes ?? {}, d = h.despues ?? {};
   const k = Object.keys(CAMPOS).filter((c) => c in d && JSON.stringify(a[c]) !== JSON.stringify(d[c]) && (h.antes || !['', null].includes(d[c])));
   return k.map((c) => `${CAMPOS[c]}: ${h.antes && c in a ? `${valor(c, a[c])} cambió a ${valor(c, d[c])}` : valor(c, d[c])}`).join('. ');
 }
-const HECHO = { crear: 'Creó', corregir: 'Corrigió', anular: 'Anuló', adjuntar: 'Adjuntó', retirar: 'Retiró', ajustar: 'Ajustó', configurar: 'Configuró', descargar: 'Descargó', recuperar: 'Recuperó', 'corregir y cambiar clave': 'Cambió la clave de' };
+const HECHO = { crear: 'Creó', corregir: 'Corrigió', anular: 'Anuló', eliminar: 'Eliminó', 'quitar del año': 'Quitó del año', definir: 'Definió', cerrar: 'Cerró', reabrir: 'Reabrió', adjuntar: 'Adjuntó', retirar: 'Retiró', ajustar: 'Ajustó', configurar: 'Configuró', descargar: 'Descargó', recuperar: 'Recuperó', 'corregir y cambiar clave': 'Cambió la clave de' };
 
 async function verMovimiento(id) {
   const m = await leer('/movimientos/' + id), vig = m.estado === 'vigente';
   abrir(`${m.tipo === 'ingreso' ? 'Ingreso' : 'Gasto'} N° ${m.id}`, html`<div class="fila entre"><div class="num" style="font-size:2.2rem;color:var(--marino)">${pesos(m.monto)}</div>${!vig && html`<span class="ficha mal">Anulado</span>`}</div>
     <dl class="datos"><dt>Fecha</dt><dd>${fecha(m.fecha)}</dd><dt>Categoría</dt><dd>${m.categoria}</dd><dt>Descripción</dt><dd>${m.descripcion}</dd><dt>${m.tipo === 'ingreso' ? 'Origen' : 'Proveedor o beneficiario'}</dt><dd>${m.contraparte}</dd>
-      <dt>Corresponde a</dt><dd>${m.alcance === 'curso' ? 'Todo el curso' : m.persona ?? m.grupo}</dd><dt>Forma de pago</dt><dd>${m.forma_pago}</dd><dt>Registrado por</dt><dd>${m.creado_por_nombre}, ${momento(m.creado_en)}</dd>
+      <dt>Corresponde a</dt><dd>${m.alcance === 'curso' ? 'Todo el curso' : m.persona ?? m.grupo}</dd>${m.cuota_anio ? html`<dt>Cubre</dt><dd>Cuotas impagas año ${m.cuota_anio}</dd>` : ''}<dt>Forma de pago</dt><dd>${m.forma_pago}</dd><dt>Registrado por</dt><dd>${m.creado_por_nombre}, ${momento(m.creado_en)}</dd>
       ${!vig && html`<dt>Anulado por</dt><dd>${m.anulado_por_nombre}, ${momento(m.anulado_en)}. ${m.anulado_motivo}</dd>`}${m.negativo_autorizado ? html`<dt>Saldo negativo</dt><dd>Autorizado. ${m.negativo_motivo}</dd>` : ''}</dl>
     <section><h3>Comprobantes</h3>${m.archivos.length ? html`<ul class="lista">${m.archivos.map((a) => html`<li class="fila entre"><span>${a.nombre} <span class="suave">${Math.ceil(a.tamano / 1024).toLocaleString('es-CL')} KB, ${a.subido_por}</span>${a.retirado ? html` <span class="ficha">Retirado: ${a.retirado_motivo}</span>` : ''}</span>
-        <span class="fila">${E.movil ? a.mime.startsWith('image/') && html`<button type="button" class="enlace" data-hacer="ver-boletas" data-id="${m.id}">Ver</button>` : /^(image|application\/pdf)/.test(a.mime) && html`<a href="/api/comprobantes/${a.id}" target="_blank" rel="noopener">Ver</a>`}<a href="/api/comprobantes/${a.id}?descargar=1" download>Descargar</a>${!a.retirado && esTesorero() && html`<button type="button" class="enlace" data-hacer="retirar" data-id="${a.id}" data-mov="${m.id}">Retirar</button>`}</span></li>`)}</ul>` : html`<p class="suave">No tiene comprobantes adjuntos.</p>`}
-      ${vig && soy('tesorero', 'ayudante') && html`<div class="archivos" style="margin-top:.8rem">${selector('Agregar comprobantes', 'Se guardan apenas los eliges.')}</div>`}<p class="error" id="error-archivos" role="alert" hidden></p></section>
+        <span class="fila">${E.movil ? a.mime.startsWith('image/') && html`<button type="button" class="enlace" data-hacer="ver-boletas" data-id="${m.id}">Ver</button>` : /^(image|application\/pdf)/.test(a.mime) && html`<a href="/api/comprobantes/${a.id}" target="_blank" rel="noopener">Ver</a>`}<a href="/api/comprobantes/${a.id}?descargar=1" download>Descargar</a>${!a.retirado && edita('tesorero') && html`<button type="button" class="enlace" data-hacer="retirar" data-id="${a.id}" data-mov="${m.id}">Retirar</button>`}</span></li>`)}</ul>` : html`<p class="suave">No tiene comprobantes adjuntos.</p>`}
+      ${vig && edita('tesorero', 'ayudante') && html`<div class="archivos" style="margin-top:.8rem">${selector('Agregar comprobantes', 'Se guardan apenas los eliges.')}</div>`}<p class="error" id="error-archivos" role="alert" hidden></p></section>
     <section><h3>Historial de este movimiento</h3><ul class="lista">${m.historial.map((h) => html`<li><strong>${HECHO[h.accion]}</strong> ${h.usuario}, ${momento(h.fecha_hora)}${h.motivo && html`<div>Motivo: ${h.motivo}</div>`}${h.accion === 'corregir' && html`<div class="suave">${cambios(h)}</div>`}</li>`)}</ul></section>
-    ${vig && esTesorero() && html`<div class="acciones">${boton('anular', 'Anular', 'peligro', m.id)}${boton('corregir', 'Corregir', '', m.id)}</div>`}`);
+    ${vig && edita('tesorero') && html`<div class="acciones">${m.es_inicial ? boton('saldo-inicial', 'Corregir saldo inicial', '', E.periodo.anio) : html`${boton('anular', 'Anular', 'peligro', m.id)}${boton('corregir', 'Corregir', '', m.id)}`}</div>`}`);
   $('.selector', dialogo)?.addEventListener('change', async (e) => {
     const lista = [...e.target.files], n = lista.length;
     if (!n) return;
@@ -332,36 +349,58 @@ async function vCuotas(sub) {
   if (sub === 'definidas') return vDefinidas(pest);
   if (sub === 'personas') return vPersonas(pest);
   const e = await leer('/alumnos');
-  return html`${cabecera('Alumnos y cuotas', soy('tesorero', 'ayudante') && boton('pago', 'Registrar pago de cuota', 'p'))}${pest}<section class="bloque" style="margin-top:0;border-top:0">
-    ${e.alumnos.length ? html`<p>Se ha cobrado ${pesos(e.pagado - e.a_favor)} de ${pesos(e.total)}. Faltan ${pesos(e.pendiente)}, de los cuales ${pesos(e.vencido)} están vencidos.</p>
+  return html`${cabecera('Alumnos y cuotas', edita('tesorero', 'ayudante') && boton('pago', 'Registrar pago de cuota', 'p'))}${pest}<section class="bloque" style="margin-top:0;border-top:0">
+    ${e.alumnos.length ? html`<p>Se ha cobrado ${pesos(e.pagado - e.a_favor)} de ${pesos(e.total)}. Faltan ${pesos(e.pendiente)}, de los cuales ${pesos(e.vencido)} están vencidos.</p>${e.deudas.map((d) => html`<p><strong>Cuotas impagas año ${d.anio}: ${pesos(d.pendiente)}</strong>${d.pagado ? `. Este año se han recuperado ${pesos(d.pagado)}` : ''}.</p>`)}
     <div class="leyenda">${Object.entries(SIGNO).map(([k, s]) => html`<span><span class="cel ${k.replace(' ', '-')}">${s}</span>${k[0].toUpperCase() + k.slice(1)}</span>`)}</div>
-    <div class="rueda"><table><thead><tr><th>Alumno</th><th>Cuotas</th><th class="der">Pagado</th><th class="der">Pendiente</th><th class="der">Vencido</th></tr></thead><tbody>${e.alumnos.map((a) => html`<tr class="clic" data-hacer="ver-alumno" data-id="${a.id}"><td><button type="button" class="enlace" data-hacer="ver-alumno" data-id="${a.id}">${a.nombre}</button>${!a.activo && html` <span class="ficha">Retirado</span>`}</td>
+    <div class="rueda"><table><thead><tr><th>Alumno</th><th>Cuotas</th><th class="der">Pagado</th><th class="der">Pendiente</th><th class="der">Vencido</th>${e.deudas.length ? html`<th class="der">Años anteriores</th>` : ''}</tr></thead><tbody>${e.alumnos.map((a) => html`<tr class="clic" data-hacer="ver-alumno" data-id="${a.id}"><td><button type="button" class="enlace" data-hacer="ver-alumno" data-id="${a.id}">${a.nombre}</button>${!a.activo && html` <span class="ficha">Retirado</span>`}</td>
       <td>${a.cargos.map((c) => html`<span class="cel ${c.estado.replace(' ', '-')}" role="img" aria-label="${c.nombre}: ${c.estado}" data-tip="${c.nombre}\n${c.estado}, vence el ${fecha(c.vencimiento)}\nPagado ${pesos(c.cubierto)} de ${pesos(c.monto)}">${SIGNO[c.estado]}</span>`)}</td>
-      <td class="der num">${pesos(a.pagado)}${a.a_favor ? html`<div class="suave">${pesos(a.a_favor)} a favor</div>` : ''}</td><td class="der num">${pesos(a.pendiente)}</td><td class="der num">${pesos(a.vencido)}</td></tr>`)}</tbody>
-      <tfoot><tr><td>Total</td><td></td><td class="der num">${pesos(e.pagado)}</td><td class="der num">${pesos(e.pendiente)}</td><td class="der num">${pesos(e.vencido)}</td></tr></tfoot></table></div>`
-    : html`<div class="vacio"><p>Agrega primero la lista de alumnos y luego define las cuotas del año.</p>${esTesorero() && html`<a class="b p" href="#cuotas/personas">Agregar alumnos</a>`}</div>`}</section>`;
+      <td class="der num">${pesos(a.pagado)}${a.a_favor ? html`<div class="suave">${pesos(a.a_favor)} a favor</div>` : ''}</td><td class="der num">${pesos(a.pendiente)}</td><td class="der num">${pesos(a.vencido)}</td>${e.deudas.length ? html`<td class="der">${a.deudas.filter((d) => d.pendiente).map((d) => html`<div>Cuotas impagas año ${d.anio}: <span class="num">${pesos(d.pendiente)}</span></div>`)}</td>` : ''}</tr>`)}</tbody>
+      <tfoot><tr><td>Total</td><td></td><td class="der num">${pesos(e.pagado)}</td><td class="der num">${pesos(e.pendiente)}</td><td class="der num">${pesos(e.vencido)}</td>${e.deudas.length ? html`<td class="der num">${pesos(e.deuda_anterior)}</td>` : ''}</tr></tfoot></table></div>`
+    : html`<div class="vacio"><p>Agrega primero la lista de alumnos y luego define las cuotas del año.</p>${edita('tesorero') && html`<a class="b p" href="#cuotas/personas">Agregar alumnos</a>`}</div>`}</section>`;
 }
 async function vDefinidas(pest) {
   const l = await leer('/cuotas');
-  return html`${cabecera('Alumnos y cuotas', esTesorero() && boton('nueva-cuota', 'Definir cuotas', 'p'))}${pest}<section class="bloque" style="margin-top:0;border-top:0">${l.length ? html`<div class="rueda"><table><thead><tr><th>Cuota</th><th>Vence</th><th class="der">Monto</th><th class="der">Cobrado</th><th class="der">Esperado</th><th>Alumnos al día</th><th></th></tr></thead><tbody>
-    ${l.map((c) => html`<tr class="${c.estado === 'anulada' ? 'anulado' : ''}"><td>${c.nombre}</td><td class="num">${fecha(c.vencimiento)}</td><td class="der num">${pesos(c.monto)}</td><td class="der num">${pesos(c.recaudado)}</td><td class="der num">${pesos(c.esperado)}</td><td>${c.estado === 'anulada' ? html`<span class="ficha mal">Anulada</span>` : `${c.pagadas} de ${c.alumnos}`}</td><td class="der">${c.estado === 'vigente' && esTesorero() && html`${boton('editar-cuota', 'Corregir', 'chico', c.id)} ${boton('anular-cuota', 'Anular', 'chico peligro', c.id)}`}</td></tr>`)}</tbody></table></div>`
+  return html`${cabecera('Alumnos y cuotas', edita('tesorero') && boton('nueva-cuota', 'Definir cuotas', 'p'))}${pest}<section class="bloque" style="margin-top:0;border-top:0">${l.length ? html`<div class="rueda"><table><thead><tr><th>Cuota</th><th>Vence</th><th class="der">Monto</th><th class="der">Cobrado</th><th class="der">Esperado</th><th>Alumnos al día</th><th></th></tr></thead><tbody>
+    ${l.map((c) => html`<tr class="${c.estado === 'anulada' ? 'anulado' : ''}"><td>${c.nombre}</td><td class="num">${fecha(c.vencimiento)}</td><td class="der num">${pesos(c.monto)}</td><td class="der num">${pesos(c.recaudado)}</td><td class="der num">${pesos(c.esperado)}</td><td>${c.estado === 'anulada' ? html`<span class="ficha mal">Anulada</span>` : `${c.pagadas} de ${c.alumnos}`}</td><td class="der">${c.estado === 'vigente' && edita('tesorero') && html`${boton('editar-cuota', 'Corregir', 'chico', c.id)} ${boton('anular-cuota', 'Anular', 'chico peligro', c.id)}`}</td></tr>`)}</tbody></table></div>`
     : html`<p class="vacio">Aún no hay cuotas. Puedes crear las de todo el año en un solo paso.</p>`}</section>`;
 }
 async function vPersonas(pest) {
   const [p, g] = await Promise.all([leer('/personas'), leer('/grupos')]);
   const nom = new Map(p.map((x) => [x.id, x.nombre]));
-  const ed = (x) => esTesorero() && boton('editar-persona', 'Editar', 'chico', x.id);
+  const ed = (x) => edita('tesorero') && accionesPersona(x);
   const tabla = (tipo, titulo, vacio) => { const l = p.filter((x) => x.tipo === tipo); return html`<h2 style="margin-top:1.4rem">${titulo} (${l.filter((x) => x.activo).length})</h2>${l.length ? html`<div class="rueda"><table><thead><tr><th>Nombre</th>${tipo === 'alumno' ? html`<th>Apoderados</th>` : html`<th>Teléfono</th><th>Correo</th>`}<th></th></tr></thead><tbody>${l.map((x) => html`<tr><td>${x.nombre}${!x.activo && html` <span class="ficha">Inactivo</span>`}</td>${tipo === 'alumno' ? html`<td>${x.apoderados.length ? x.apoderados.map((i) => nom.get(i)).join(', ') : html`<span class="ficha ojo">Sin apoderado</span>`}</td>` : html`<td>${x.telefono}</td><td>${x.correo}</td>`}<td class="der">${ed(x)}</td></tr>`)}</tbody></table></div>` : html`<p class="suave">${vacio}</p>`}`; };
-  return html`${cabecera('Alumnos y cuotas', esTesorero() && html`${boton('importar', 'Pegar lista desde Excel', 'p')}${boton('nueva-persona', 'Agregar persona')}${boton('nuevo-grupo', 'Crear grupo')}`)}${pest}<section class="bloque" style="margin-top:0;border-top:0">
+  return html`${cabecera('Alumnos y cuotas', edita('tesorero') && html`${boton('importar', 'Pegar lista desde Excel', 'p')}${boton('nueva-persona', 'Agregar persona')}${boton('nuevo-grupo', 'Crear grupo')}`)}${pest}<section class="bloque" style="margin-top:0;border-top:0">
     ${tabla('alumno', 'Alumnos', 'Pega la lista desde Excel o agrégalos uno por uno.')}${tabla('apoderado', 'Apoderados', 'Se crean junto con cada alumno.')}${tabla('profesor', 'Profesores', 'Agrégalos para asociarles regalos.')}
-    <h2 style="margin-top:1.4rem">Grupos</h2>${g.length ? html`<ul class="lista">${g.map((x) => html`<li class="fila entre"><span><strong>${x.nombre}</strong>${!x.activo && html` <span class="ficha">Inactivo</span>`} <span class="suave">${x.miembros.map((i) => nom.get(i)).join(', ')}</span></span>${esTesorero() && boton('editar-grupo', 'Editar', 'chico', x.id)}</li>`)}</ul>` : html`<p class="suave">Sirven para asociar gastos a varias personas, por ejemplo una comisión.</p>`}</section>`;
+    <h2 style="margin-top:1.4rem">Grupos</h2>${g.length ? html`<ul class="lista">${g.map((x) => html`<li class="fila entre"><span><strong>${x.nombre}</strong>${!x.activo && html` <span class="ficha">Inactivo</span>`} <span class="suave">${x.miembros.map((i) => nom.get(i)).join(', ')}</span></span>${edita('tesorero') && boton('editar-grupo', 'Editar', 'chico', x.id)}</li>`)}</ul>` : html`<p class="suave">Sirven para asociar gastos a varias personas, por ejemplo una comisión.</p>`}</section>`;
 }
 async function verAlumno(id) {
   const a = await leer('/alumnos/' + id);
-  abrir(a.nombre, html`<dl class="datos">${a.apoderados.map((p) => html`<dt>Apoderado</dt><dd>${[p.nombre, p.telefono, p.correo].filter(Boolean).join(', ')}</dd>`)}<dt>Pagado</dt><dd class="num">${pesos(a.pagado ?? 0)}</dd><dt>Pendiente</dt><dd class="num">${pesos(a.pendiente ?? 0)}</dd>${a.a_favor ? html`<dt>A favor</dt><dd class="num">${pesos(a.a_favor)}</dd>` : ''}</dl>
-    ${soy('tesorero', 'ayudante') && html`<div>${boton('pago', 'Registrar pago', 'p', a.id)}</div>`}
-    <section><h3>Cuotas</h3>${a.cargos.length ? html`<div class="rueda"><table><thead><tr><th>Cuota</th><th>Vence</th><th class="der">Monto</th><th class="der">Pagado</th><th>Estado</th><th></th></tr></thead><tbody>${a.cargos.map((c) => html`<tr><td>${c.nombre}${c.motivo && html`<div class="suave">${c.motivo}</div>`}</td><td class="num">${fecha(c.vencimiento)}</td><td class="der num">${pesos(c.monto)}</td><td class="der num">${pesos(c.cubierto)}</td><td><span class="ficha ${ESTILO[c.estado]}">${c.estado}</span></td><td class="der">${esTesorero() && html`<button type="button" class="b chico" data-hacer="ajustar" data-id="${c.id}" data-alumno="${a.id}" data-monto="${c.monto}" data-nombre="${c.nombre}">Ajustar</button>`}</td></tr>`)}</tbody></table></div>` : html`<p class="suave">No tiene cuotas asignadas.</p>`}</section>
-    <section><h3>Pagos y gastos asociados</h3>${tablaMov(a.movimientos, 'Aún no hay movimientos de este alumno.')}</section>`, { ancho: true });
+  abrir(a.nombre, html`<dl class="datos">${a.apoderados.map((p) => html`<dt>Apoderado</dt><dd>${[p.nombre, p.telefono, p.correo].filter(Boolean).join(', ')}</dd>`)}<dt>Pagado</dt><dd class="num">${pesos(a.pagado ?? 0)}</dd><dt>Pendiente</dt><dd class="num">${pesos(a.pendiente ?? 0)}</dd>${a.a_favor ? html`<dt>A favor</dt><dd class="num">${pesos(a.a_favor)}</dd>` : ''}${a.deudas.map((d) => html`<dt>Cuotas impagas año ${d.anio}</dt><dd class="num">${pesos(d.pendiente)}${d.pagado ? `, ya pagó ${pesos(d.pagado)} este año` : ''}</dd>`)}${a.pagado_despues ? html`<dt>Pagado en años siguientes</dt><dd class="num">${pesos(a.pagado_despues)}</dd>` : ''}</dl>
+    ${edita('tesorero', 'ayudante') && html`<div>${boton('pago', 'Registrar pago', 'p', a.id)}</div>`}
+    <section><h3>Cuotas</h3>${a.cargos.length ? html`<div class="rueda"><table><thead><tr><th>Cuota</th><th>Vence</th><th class="der">Monto</th><th class="der">Pagado</th><th>Estado</th><th></th></tr></thead><tbody>${a.cargos.map((c) => html`<tr><td>${c.nombre}${c.motivo && html`<div class="suave">${c.motivo}</div>`}</td><td class="num">${fecha(c.vencimiento)}</td><td class="der num">${pesos(c.monto)}</td><td class="der num">${pesos(c.cubierto)}</td><td><span class="ficha ${ESTILO[c.estado]}">${c.estado}</span></td><td class="der">${edita('tesorero') && html`<button type="button" class="b chico" data-hacer="ajustar" data-id="${c.id}" data-alumno="${a.id}" data-monto="${c.monto}" data-nombre="${c.nombre}">Ajustar</button>`}</td></tr>`)}</tbody></table></div>` : html`<p class="suave">No tiene cuotas asignadas.</p>`}</section>
+    <section><h3>Pagos y gastos asociados</h3>${tablaMov(a.movimientos, 'Aún no hay movimientos de este alumno.')}</section>${edita('tesorero') && html`<section><h3>Ficha del alumno</h3>${accionesPersona(a)}</section>`}`, { ancho: true });
+}
+const accionesPersona = (x) => html`<div class="de-persona">${boton('editar-persona', 'Editar', 'chico', x.id)}${x.activo ? boton('baja', 'Dar de baja', 'chico', x.id) : boton('reactivar', 'Reactivar', 'chico', x.id)}${boton('eliminar-persona', 'Eliminar', 'chico peligro', x.id)}</div>`;
+async function darDeBaja(id) {
+  const p = await leer(`/personas/${id}/uso`);
+  const c = abrir('Dar de baja', html`<form class="cuerpo" style="padding:0"><p><strong>${p.nombre}</strong> ya no aparecerá al registrar movimientos nuevos. Sus datos y movimientos anteriores se conservan, y puedes reactivar su ficha cuando quieras.</p>
+    ${p.tipo === 'alumno' ? html`<p>Dejará de deber las cuotas que aún no vencen.${p.vencido ? ` Seguirá debiendo ${pesos(p.vencido)} de cuotas vencidas. Si no los va a pagar, ajústalas a $0 en su ficha.` : ''}</p>${p.deudas.map((d) => html`<p>También sigue debiendo ${pesos(d.pendiente)} de cuotas impagas del año ${d.anio}.</p>`)}` : ''}${botones('Dar de baja')}</form>`);
+  alEnviar($('form', c), async () => { await api('POST', `/personas/${id}/activo`, { activo: false }); cerrar(); avisar(`${p.nombre}: dado de baja`); mostrar(); });
+}
+async function eliminarPersona(id) {
+  const p = await leer(`/personas/${id}/uso`);
+  if (p.movimientos) {
+    return abrir('No se puede eliminar', html`<p><strong>${p.nombre}</strong> tiene ${plural(p.movimientos, 'movimiento registrado', 'movimientos registrados')}. Si se eliminara, las cuentas del curso dejarían de cuadrar.</p>
+      ${p.activo ? html`<p>Puedes darle de baja: ya no aparecerá al registrar movimientos nuevos y su historia se conserva.</p>` : html`<p>Ya está de baja, así que no aparece al registrar movimientos nuevos.</p>`}
+      <div class="acciones"><button class="b" type="button" data-hacer="cerrar">${p.activo ? 'Cancelar' : 'Cerrar'}</button>${p.activo && boton('baja', 'Dar de baja', 'p', id)}</div>`);
+  }
+  const antes = p.otros_anios.length ? (p.otros_anios.length > 1 ? 'los otros años' : p.otros_anios[0]) : '';
+  const efectos = [p.deudas.length && `Dejará de aparecer su deuda: ${p.deudas.map((d) => `cuotas impagas año ${d.anio}, ${pesos(d.pendiente)}`).join('; ')}. Para conservarla, cancela y dale de baja.`, p.cuotas && `Se quitarán sus ${plural(p.cuotas, 'cuota asignada', 'cuotas asignadas')}.`, p.alumnos.length && `Dejará de figurar como apoderado de ${p.alumnos.join(', ')}.`, p.grupos.length && `Saldrá de: ${p.grupos.join(', ')}.`].filter(Boolean);
+  const c = abrir('Eliminar persona', html`<form class="cuerpo" style="padding:0"><p>¿Seguro que quieres eliminar a <strong>${p.nombre}</strong> (${p.tipo})${antes ? ` de ${E.periodo.anio}? Lo registrado en ${antes} se conserva.` : '? No se puede deshacer, pero quedará anotado en el Historial.'}</p>
+    ${efectos.length ? html`<ul>${efectos.map((x) => html`<li>${x}</li>`)}</ul>` : ''}
+    ${p.apoderados.length ? html`<label class="marca"><input type="checkbox" name="aps" value="1">Eliminar también a ${p.apoderados.map((x) => x.nombre).join(' y ')}, que no tiene otros alumnos ni movimientos</label>` : ''}${botones('Sí, eliminar')}</form>`);
+  $('button.p', c).classList.add('peligro');
+  alEnviar($('form', c), async (d) => { await api('POST', `/personas/${id}/eliminar`, { con_apoderados: d.aps === '1' }); cerrar(); avisar(`Eliminaste a ${p.nombre}`); mostrar(); });
 }
 async function formPersona(id) {
   const todas = await leer('/personas');
@@ -393,7 +432,7 @@ async function formCuota(id) {
   const [l, gs] = await Promise.all([leer('/cuotas'), leer('/grupos')]);
   const q = l.find((x) => x.id === id);
   const c = abrir(q ? 'Corregir cuota' : 'Definir cuotas', html`<form class="cuerpo" style="padding:0"><div class="rejilla">${campo('Nombre', html`<input name="nombre" required maxlength="80" value="${q?.nombre ?? 'Cuota'}">`, q ? '' : 'Si creas varias, se agrega el mes a cada una.')}${campo('Monto por alumno', html`<input class="monto" name="monto" required value="${q?.monto}">`)}
-    ${campo(q ? 'Vence el' : 'Primer vencimiento', html`<input type="date" name="vencimiento" required value="${q?.vencimiento}">`)}${q ? campo('Motivo del cambio', html`<input name="motivo" required maxlength="300">`) : campo('Cantidad de cuotas mensuales', html`<input type="number" name="repeticiones" min="1" max="12" value="10" required>`, 'Por ejemplo, 10 para marzo a diciembre.')}
+    ${campo(q ? 'Vence el' : 'Primer vencimiento', html`<input type="date" name="vencimiento" required value="${q?.vencimiento ?? `${E.periodo.anio}-03-31`}">`)}${q ? campo('Motivo del cambio', html`<input name="motivo" required maxlength="300">`) : campo('Cantidad de cuotas mensuales', html`<input type="number" name="repeticiones" min="1" max="12" value="10" required>`, 'Por ejemplo, 10 para marzo a diciembre.')}
     ${q ? '' : campo('Quiénes la pagan', html`<select name="grupo_id">${opciones([['', 'Todos los alumnos activos'], ...gs.filter((g) => g.activo).map((g) => [g.id, 'Solo el grupo ' + g.nombre])])}</select>`, 'Las becas o rebajas se ajustan después en la ficha de cada alumno.', 'todo')}</div>${botones(q ? 'Guardar corrección' : 'Crear cuotas')}</form>`);
   alEnviar($('form', c), async (d) => {
     await api(q ? 'PUT' : 'POST', '/cuotas' + (q ? '/' + id : ''), { nombre: d.nombre, monto: numeroDe(d.monto), vencimiento: d.vencimiento, motivo: d.motivo, repeticiones: Number(d.repeticiones), grupo_id: Number(d.grupo_id) || null });
@@ -417,19 +456,21 @@ async function vRendicion(_s, main) {
   const f = $('#periodo'), x = f.elements;
   const cargar = async () => {
     P = Object.fromEntries(new FormData(f));
-    const q = new URLSearchParams({ desde: P.desde, hasta: P.hasta, ...(P.nombres && { nombres: 1 }) });
+    // Todo el año incluye lo que se pagó un poco antes o después de él, por eso va sin fechas.
+    const q = new URLSearchParams({ anio: ANIO, ...(P.clave !== 'anio' && { desde: P.desde, hasta: P.hasta }), ...(P.nombres && { nombres: 1 }) });
     $$('[data-ext]', f).forEach((a) => { a.href = `/api/rendicion.${a.dataset.ext}?${q}`; });
     const z = $('#informe');
     try {
       const r = await leer('/reporte?' + q), c = r.cuotas;
       if (!z.isConnected) return;
+      if (P.clave === 'anio') { x.desde.value = r.desde; x.hasta.value = r.hasta; }
       $$('[data-ext]', f).forEach((a) => { a.hidden = false; });
       const lista = (l, t) => (l.length ? html`<table><thead><tr><th>Categoría</th><th class="der">Movimientos</th><th class="der">Monto</th><th class="der">Del total</th></tr></thead><tbody>${l.map((k) => html`<tr><td>${k.categoria}</td><td class="der">${k.cantidad}</td><td class="der num">${pesos(k.monto)}</td><td class="der num">${porcentaje(k.monto, t)}</td></tr>`)}</tbody><tfoot><tr><td>Total</td><td></td><td class="der num">${pesos(t)}</td><td></td></tr></tfoot></table>` : html`<p class="vacio">No hay movimientos en este período.</p>`);
-      z.innerHTML = html`<section class="hoja" style="margin-top:1.2rem"><div>Saldo al final del período</div><div class="saldo ${r.saldo_final < 0 ? 'neg' : ''}">${pesos(r.saldo_final)}</div><dl class="cuenta"><div><dt>Saldo inicial</dt><dd class="num">${pesos(r.saldo_inicial)}</dd></div><div><dt>Más ingresos</dt><dd class="num">${pesos(r.total_ingresos)}</dd></div><div><dt>Menos gastos</dt><dd class="num">${pesos(r.total_gastos)}</dd></div></dl></section>
+      z.innerHTML = html`<section class="hoja" style="margin-top:1.2rem"><div>Saldo al final del período</div><div class="saldo ${r.saldo_final < 0 ? 'neg' : ''}">${pesos(r.saldo_final)}</div><dl class="cuenta"><div><dt>Saldo inicial${r.apertura?.viene_de && html`<br><small>viene de ${r.apertura.viene_de}</small>`}</dt><dd class="num">${pesos(r.saldo_inicial)}</dd></div><div><dt>Más ingresos</dt><dd class="num">${pesos(r.total_ingresos)}</dd></div><div><dt>Menos gastos</dt><dd class="num">${pesos(r.total_gastos)}</dd></div></dl></section>
         ${r.gastos_sin_respaldo ? html`<ul class="pendientes"><li><span>${plural(r.gastos_sin_respaldo, 'gasto de este período no tiene', 'gastos de este período no tienen')} comprobante. La rendición lo indicará.</span><a href="#movimientos/sin-comprobante">Completar</a></li></ul>` : ''}
         <div class="dos" style="grid-template-columns:repeat(auto-fit,minmax(min(100%,380px),1fr))"><section class="bloque"><h2>De dónde vino el dinero</h2>${lista(r.ingresos, r.total_ingresos)}</section><section class="bloque"><h2>En qué se gastó</h2>${lista(r.gastos, r.total_gastos)}</section></div>
         <section class="bloque"><h2>Ingresos y gastos por mes</h2>${graficoMeses(r.meses)}</section>
-        <section class="bloque"><h2>Cuotas al ${fecha(c.corte)}</h2><dl class="datos"><dt>Definidas</dt><dd class="num">${pesos(c.total)}</dd><dt>Pagado</dt><dd class="num">${pesos(c.pagado)}</dd><dt>Vencido por cobrar</dt><dd class="num">${pesos(c.vencido)}</dd><dt>Por vencer</dt><dd class="num">${pesos(c.pendiente - c.vencido)}</dd></dl></section>`;
+        <section class="bloque"><h2>Cuotas al ${fecha(c.corte)}</h2><dl class="datos"><dt>Definidas</dt><dd class="num">${pesos(c.total)}</dd><dt>Pagado</dt><dd class="num">${pesos(c.pagado)}</dd><dt>Vencido por cobrar</dt><dd class="num">${pesos(c.vencido)}</dd><dt>Por vencer</dt><dd class="num">${pesos(c.pendiente - c.vencido)}</dd>${c.deudas.map((d) => html`<dt>Cuotas impagas año ${d.anio}</dt><dd class="num">${pesos(d.pendiente)}</dd>`)}</dl></section>`;
     } catch (e) { $$('[data-ext]', f).forEach((a) => { a.hidden = true; }); z.innerHTML = html`<p class="error" style="margin-top:1rem">${e.message}</p>`; }
   };
   f.addEventListener('change', (e) => {
@@ -445,18 +486,56 @@ async function vRendicion(_s, main) {
 async function vProyecciones() {
   const p = await leer('/proyeccion'), c = p.cumplimiento;
   const est = { pendiente: ['Pendiente', 'ojo'], realizado: ['Realizada', 'bien'], descartado: ['Descartada', ''] };
-  return html`${cabecera('Proyecciones', esTesorero() && boton('nuevo-plan', 'Agregar actividad futura', 'p'))}
+  return html`${cabecera('Proyecciones', edita('tesorero') && boton('nuevo-plan', 'Agregar actividad futura', 'p'))}
     <section class="hoja"><div>Saldo proyectado si se cobran todas las cuotas</div><div class="saldo ${p.saldo_total < 0 ? 'neg' : ''}">${pesos(p.saldo_total)}</div><dl class="cuenta"><div><dt>Si se paga al ritmo actual</dt><dd class="num">${pesos(p.saldo_prudente)}</dd></div><div><dt>Saldo hoy</dt><dd class="num">${pesos(p.saldo)}</dd></div></dl></section>
     <section class="bloque"><h2>Cómo se llega a esas cifras</h2><p>${c.exigible ? `Hasta hoy se ha pagado el ${porcentaje(c.cobrado, c.exigible)} de las cuotas vencidas (${pesos(c.cobrado)} de ${pesos(c.exigible)}). El escenario "al ritmo actual" aplica esa proporción a lo que falta por cobrar.` : 'Aún no vence ninguna cuota, así que ambos escenarios suponen que se cobra todo.'} Son estimaciones, no dinero disponible.</p>
-    ${p.filas.length ? html`<div class="rueda"><table><thead><tr><th>Mes</th><th class="der">Cuotas por cobrar</th><th class="der">Cuotas al ritmo actual</th><th class="der">Otras actividades</th><th class="der">Gastos previstos</th><th class="der">Saldo si se cobra todo</th><th class="der">Saldo al ritmo actual</th></tr></thead><tbody>${p.filas.map((f) => html`<tr><td>${f.mes === 'vencido' ? 'Cuotas ya vencidas' : mes(f.mes)}</td>${['cuotas', 'cuotas_prudente', 'ingresos', 'gastos', 'saldo_total', 'saldo_prudente'].map((k) => html`<td class="der num">${pesos(f[k])}</td>`)}</tr>`)}</tbody>
+    ${p.filas.length ? html`<div class="rueda"><table><thead><tr><th>Mes</th><th class="der">Cuotas por cobrar</th><th class="der">Cuotas al ritmo actual</th><th class="der">Otras actividades</th><th class="der">Gastos previstos</th><th class="der">Saldo si se cobra todo</th><th class="der">Saldo al ritmo actual</th></tr></thead><tbody>${p.filas.map((f) => html`<tr><td>${f.mes === 'anterior' ? 'Cuotas impagas de años anteriores' : f.mes === 'vencido' ? 'Cuotas ya vencidas' : mes(f.mes)}</td>${['cuotas', 'cuotas_prudente', 'ingresos', 'gastos', 'saldo_total', 'saldo_prudente'].map((k) => html`<td class="der num">${pesos(f[k])}</td>`)}</tr>`)}</tbody>
       <tfoot><tr><td>Total</td>${['cuotas', 'cuotas_prudente', 'ingresos', 'gastos', 'saldo_total', 'saldo_prudente'].map((k) => html`<td class="der num">${pesos(p[k])}</td>`)}</tr></tfoot></table></div>` : html`<p class="vacio">Define cuotas o agrega actividades futuras para ver la proyección.</p>`}</section>
-    <section class="bloque"><h2>Actividades futuras</h2>${p.planes.length ? html`<div class="rueda"><table><thead><tr><th>Actividad</th><th>Fecha</th><th>Tipo</th><th class="der">Monto esperado</th><th>Estado</th><th></th></tr></thead><tbody>${p.planes.map((x) => html`<tr><td>${x.nombre}</td><td class="num">${fecha(x.fecha)}</td><td>${x.tipo === 'ingreso' ? 'Ingreso' : 'Gasto'}</td><td class="der num">${pesos(x.monto)}</td><td><span class="ficha ${est[x.estado][1]}">${est[x.estado][0]}</span></td><td class="der">${esTesorero() && boton('editar-plan', 'Editar', 'chico', x.id)}</td></tr>`)}</tbody></table></div><p class="suave" style="margin-top:.8rem">Cuando una actividad ocurra, registra el dinero real en Movimientos y márcala como realizada para no contarla dos veces.</p>` : html`<p class="suave">Agrega rifas, bingos o gastos que planean hacer, con su monto esperado.</p>`}</section>`;
+    <section class="bloque"><h2>Actividades futuras</h2>${p.planes.length ? html`<div class="rueda"><table><thead><tr><th>Actividad</th><th>Fecha</th><th>Tipo</th><th class="der">Monto esperado</th><th>Estado</th><th></th></tr></thead><tbody>${p.planes.map((x) => html`<tr><td>${x.nombre}</td><td class="num">${fecha(x.fecha)}</td><td>${x.tipo === 'ingreso' ? 'Ingreso' : 'Gasto'}</td><td class="der num">${pesos(x.monto)}</td><td><span class="ficha ${est[x.estado][1]}">${est[x.estado][0]}</span></td><td class="der">${edita('tesorero') && boton('editar-plan', 'Editar', 'chico', x.id)}</td></tr>`)}</tbody></table></div><p class="suave" style="margin-top:.8rem">Cuando una actividad ocurra, registra el dinero real en Movimientos y márcala como realizada para no contarla dos veces.</p>` : html`<p class="suave">Agrega rifas, bingos o gastos que planean hacer, con su monto esperado.</p>`}</section>`;
 }
 async function formPlan(id) {
-  const x = id ? (await leer('/proyeccion')).planes.find((p) => p.id === id) : { tipo: 'ingreso', fecha: E.hoy, estado: 'pendiente' };
+  const x = id ? (await leer('/proyeccion')).planes.find((p) => p.id === id) : { tipo: 'ingreso', fecha: E.hoy.startsWith(E.periodo.anio) ? E.hoy : `${E.periodo.anio}-03-31`, estado: 'pendiente' };
   const c = abrir(id ? 'Editar actividad' : 'Agregar actividad futura', html`<form class="cuerpo" style="padding:0"><div class="rejilla">${campo('Actividad', html`<input name="nombre" required maxlength="100" value="${x.nombre}">`, '', 'todo')}${campo('Tipo', html`<select name="tipo">${opciones([['ingreso', 'Ingreso esperado'], ['gasto', 'Gasto previsto']], x.tipo)}</select>`)}${campo('Fecha aproximada', html`<input type="date" name="fecha" required value="${x.fecha}">`)}${campo('Monto esperado', html`<input class="monto" name="monto" required value="${x.monto}">`)}${campo('Estado', html`<select name="estado">${opciones([['pendiente', 'Pendiente'], ['realizado', 'Realizada'], ['descartado', 'Descartada']], x.estado)}</select>`)}</div>${botones('Guardar actividad')}</form>`);
   alEnviar($('form', c), async (d) => { await api(id ? 'PUT' : 'POST', '/planes' + (id ? '/' + id : ''), { ...d, monto: numeroDe(d.monto) }); cerrar(); avisar('Actividad guardada'); mostrar(); });
 }
+
+// ---------- Años ----------
+const nivelYLetra = (nivel, letra) => html`${campo('Curso', html`<select name="nivel" required>${opciones([...(nivel === null || nivel === undefined ? [['', 'Elige el curso']] : []), ...E.niveles.map((x, i) => [i, x])], nivel)}</select>`)}${campo('Letra', html`<input name="letra" maxlength="20" value="${letra}" placeholder="B">`, 'Déjala vacía si no usan letra.')}`;
+async function vAnios() {
+  const l = await leer('/anios'), u = l.at(-1);
+  const cerrable = (p) => p.estado === 'abierto' && !l.some((x) => x.anio < p.anio && x.estado === 'abierto');
+  const reabrible = (p) => p.estado === 'cerrado' && !l.some((x) => x.anio > p.anio && x.estado === 'cerrado');
+  return html`${cabecera('Años del curso', esTesorero() && (u.nivel === E.niveles.length - 1 ? '' : boton('pasar-anio', `Pasar a ${u.anio + 1}`, 'p')))}
+    <p>Cada año tiene sus propias cuotas, movimientos y rendición. El saldo final de un año, positivo o negativo, es el saldo inicial del siguiente.</p>
+    <section class="bloque"><div class="rueda"><table><thead><tr><th>Año</th><th class="der">Saldo inicial</th><th class="der">Ingresos</th><th class="der">Gastos</th><th class="der">Saldo final</th><th>Estado</th><th></th></tr></thead><tbody>${l.map((p) => html`<tr><td><strong>${p.anio}</strong><div class="suave">${p.curso}</div></td>${['saldo_inicial', 'ingresos', 'gastos', 'saldo_final'].map((k) => html`<td class="der num ${p[k] < 0 ? 'neg' : ''}">${pesos(p[k])}</td>`)}
+      <td><span class="ficha ${p.estado === 'abierto' ? 'bien' : ''}">${p.estado === 'abierto' ? 'Abierto' : 'Cerrado'}</span></td>
+      <td class="der"><div class="de-persona">${p.anio === E.periodo.anio ? html`<span class="ficha">Lo estás viendo</span>` : boton('ver-anio', 'Ver', 'chico', p.anio)}${esTesorero() && html`${p.primero && p.estado === 'abierto' ? boton('saldo-inicial', 'Corregir saldo inicial', 'chico', p.anio) : ''}${cerrable(p) ? boton('cerrar-anio', 'Cerrar año', 'chico', p.anio) : ''}${reabrible(p) ? boton('reabrir-anio', 'Reabrir', 'chico', p.anio) : ''}${p.ultimo && !p.primero && p.estado === 'abierto' && !p.movimientos ? boton('eliminar-anio', 'Eliminar', 'chico peligro', p.anio) : ''}`}</div></td></tr>`)}</tbody></table></div></section>`;
+}
+const saldoEnPalabras = (n) => (n < 0 ? `un saldo negativo de ${pesos(-n)}` : pesos(n));
+const loImpago = (q) => q.vencido || q.deuda_anterior;
+async function pasarAnio() {
+  const u = (await leer('/anios')).at(-1), q = (await leer(`/resumen?anio=${u.anio}`)).cuotas, este = Number(E.hoy.slice(0, 4));
+  const c = abrir(`Pasar a ${u.anio + 1}`, html`<form class="cuerpo" style="padding:0">${u.anio > este ? html`<p class="ficha ojo" style="white-space:normal;padding:.7rem 1rem">El año ${u.anio} todavía no comienza. Puedes preparar ${u.anio + 1} igual, y eliminarlo mientras no tenga movimientos.</p>` : ''}
+    <p>${u.anio + 1} empezará con <strong>${saldoEnPalabras(u.saldo_final)}</strong>, el saldo final de ${u.nombre}. Si después corriges algo de ${u.anio}, ese saldo se actualiza solo.</p>
+    <div class="rejilla">${nivelYLetra(u.nivel === null ? null : u.nivel + 1, u.letra)}</div>
+    <ul><li>Siguen los alumnos activos, sus apoderados y los profesores. Después puedes agregar, dar de baja o eliminar a quien corresponda.</li><li>Las cuotas de ${u.anio + 1} se definen de nuevo.</li>${loImpago(q) ? html`<li>Lo que quedó debiéndose pasa aparte${q.vencido ? `: cuotas impagas año ${u.anio}, ${pesos(q.vencido)}` : ''}.</li>` : ''}</ul>
+    <label class="marca"><input type="checkbox" name="cerrar" value="1" ${marcado(este > u.anio && u.estado === 'abierto')} ${u.estado === 'cerrado' ? new Crudo('disabled') : ''}>Cerrar ${u.anio}, porque ya está rendido</label><p class="suave">Un año cerrado se puede consultar, pero no cambiar. Si hace falta, lo reabres indicando el motivo.</p>${botones(`Pasar a ${u.anio + 1}`)}</form>`);
+  alEnviar($('form', c), async (d) => { const r = await api('POST', '/anios', { nivel: Number(d.nivel), letra: d.letra, cerrar: d.cerrar === '1' }); cerrar(); await elegirAnio(r.anio); location.hash = '#inicio'; avisar(`Listo. Ahora estás en ${E.periodo.nombre}`); });
+}
+async function cerrarAnio(anio) {
+  const p = (await leer('/anios')).find((x) => x.anio === anio), r = await leer(`/resumen?anio=${anio}`);
+  const c = abrir(`Cerrar ${anio}`, html`<form class="cuerpo" style="padding:0"><p>${p.nombre} quedará cerrado con <strong>${saldoEnPalabras(p.saldo_final)}</strong>. Podrás consultarlo y descargar su rendición, pero no cambiarlo, salvo que lo reabras.</p>
+    ${r.sin_respaldo || r.cuotas.vencido ? html`<ul>${r.sin_respaldo ? html`<li>${plural(r.sin_respaldo, 'gasto no tiene', 'gastos no tienen')} comprobante adjunto.</li>` : ''}${r.cuotas.vencido ? html`<li>Quedan ${pesos(r.cuotas.vencido)} de cuotas impagas, que pasan al año siguiente.</li>` : ''}</ul>` : ''}${botones(`Cerrar ${anio}`)}</form>`);
+  alEnviar($('form', c), async () => { await api('POST', `/anios/cerrar?anio=${anio}`); cerrar(); E = await leer('/estado'); avisar(`Año ${anio} cerrado`); mostrar(); });
+}
+async function formSaldoInicial(anio) {
+  const p = (await leer('/anios')).find((x) => x.anio === anio);
+  const c = abrir(`Saldo inicial de ${anio}`, html`<form class="cuerpo" style="padding:0"><p>Es el dinero con que partió ${p.nombre}, por ejemplo el saldo final del curso anterior.</p>${campoSaldo(p.saldo_inicial)}${campo('Motivo del cambio', html`<input name="motivo" required maxlength="300">`, 'El valor anterior y el motivo quedan en el historial.')}<div data-negativo></div>${botones('Guardar saldo inicial')}</form>`);
+  permitirNegativo($('form', c));
+  alEnviar($('form', c), async (d) => { await api('PUT', `/anios/saldo-inicial?anio=${anio}`, { saldo: saldoDe(d), motivo: d.motivo, ...conNegativo(d) }); cerrar(); E = await leer('/estado'); avisar('Saldo inicial corregido'); mostrar(); });
+}
+const campoSaldo = (n = 0) => html`<div class="campo">${campo('Saldo inicial', html`<input class="monto" name="saldo_inicial" placeholder="0" value="${n ? Math.abs(n) : ''}">`, 'Déjalo vacío si parte de cero.')}<label class="marca"><input type="checkbox" name="saldo_negativo" value="1" ${marcado(n < 0)}>Es un saldo negativo: el fondo partió debiendo</label></div>`;
+const saldoDe = (d) => (d.saldo_negativo ? -1 : 1) * numeroDe(d.saldo_inicial) || 0;
 
 // ---------- Historial ----------
 async function vHistorial(_s, main) {
@@ -489,7 +568,7 @@ async function vRespaldos(_s, main) {
     ${E.local && html`<section class="bloque"><h2>Traer un backup desde otro equipo</h2><p>Reemplaza lo que hay en este computador por el contenido del archivo. Lo actual se guarda aparte por si lo necesitas.</p>${boton('traer', 'Elegir archivo de backup')}</section>`}
     <section class="bloque"><h2>Respaldo automático</h2><p>${r.fecha ? `El último se hizo el ${momento(r.fecha)}. Hay ${r.cantidad} guardados en este computador.` : 'El primero se hará solo en unos minutos.'}${r.extra && r.extra_fecha ? ` En la segunda carpeta: ${momento(r.extra_fecha)}.` : ''}</p>${(r.error || r.extra_error) && html`<p class="error" style="margin-bottom:1rem">El último respaldo falló${r.extra_error ? ' en la segunda carpeta' : ''}: ${r.error || r.extra_error}</p>`}
       <form id="extra" class="cuerpo" style="padding:0;display:grid;gap:1rem">${campo('Segunda carpeta de respaldo', html`<input name="respaldo_extra" value="${E.config.respaldo_extra}" placeholder="E:\\Respaldo curso">`, 'Una carpeta de este computador en un pendrive, Google Drive u OneDrive. Protege los datos si falla el disco.')}<p class="error" role="alert" hidden></p><div class="fila"><button class="b p">Guardar carpeta</button>${boton('respaldar', 'Respaldar en las carpetas')}</div></form></section>`;
-  alEnviar($('#extra'), async (d) => { const { curso, colegio, anio } = E.config; await api('PUT', '/configuracion', { curso, colegio, anio, ...d }); await api('POST', '/respaldo'); E = await leer('/estado'); avisar('Carpeta guardada'); mostrar(); });
+  alEnviar($('#extra'), async (d) => { const { curso, nivel, letra, colegio, anio } = E.config; await api('PUT', '/configuracion', { curso, nivel, letra, colegio, anio, ...d }); await api('POST', '/respaldo'); E = await leer('/estado'); avisar('Carpeta guardada'); mostrar(); });
 }
 function traerBackup() {
   const c = abrir(E.movil ? 'Cargar un backup' : 'Traer un backup desde otro equipo', html`<form class="cuerpo" style="padding:0">${campo('Archivo de backup', html`<input type="file" name="archivo" accept=".zip,application/zip,application/x-zip-compressed" required>`, E.movil ? 'Es el archivo .zip que se crea con Hacer backup en el computador. Búscalo donde lo guardaste o en Descargas.' : 'Es el archivo .zip que descargaste en el otro equipo.')}
@@ -503,7 +582,7 @@ function traerBackup() {
   $('form', c).addEventListener('change', (e) => { if (e.target.name === 'archivo') $('[data-conflicto]', c).innerHTML = ''; });
   $('form', c).addEventListener('rechazo', ({ detail: { conflicto: x } }) => {
     if (!x) return;
-    const que = (h) => `${HECHO[h.accion] ?? h.accion} ${h.entidad}${h.entidad_id && h.entidad === 'movimiento' ? ' N° ' + h.entidad_id : ''}${h.despues?.descripcion ? ': ' + h.despues.descripcion : h.despues?.nombre ? ': ' + h.despues.nombre : ''}${h.despues?.monto ? ', ' + pesos(h.despues.monto) : ''}`;
+    const que = (h) => `${HECHO[h.accion] ?? h.accion} ${h.entidad}${h.entidad_id && h.entidad === 'movimiento' ? ' N° ' + h.entidad_id : ''}${h.despues?.descripcion ? ': ' + h.despues.descripcion : h.despues?.nombre ?? h.antes?.nombre ? ': ' + (h.despues?.nombre ?? h.antes.nombre) : ''}${h.despues?.monto ? ', ' + pesos(h.despues.monto) : ''}`;
     $('[data-conflicto]', c).innerHTML = html`<div class="archivos" style="display:grid;gap:.8rem"><strong>${x.misma_historia ? 'Esto dejaría de estar en este equipo:' : 'El archivo es de otra tesorería o empezó por separado. Esto dejaría de estar en este equipo:'}</strong><ul class="lista">${x.cambios.map((h) => html`<li>${momento(h.fecha_hora)}, ${h.usuario}. ${que(h)}</li>`)}</ul>${x.cantidad > x.cambios.length ? html`<p class="suave">Y ${x.cantidad - x.cambios.length} más.</p>` : ''}
       <p>${E.movil ? 'Lo más seguro es cancelar, hacer un backup aquí y cargarlo en el computador.' : 'Lo más seguro es cancelar y hacer primero un backup aquí. Si continúas, lo actual se guarda aparte en la carpeta de datos.'}</p><label class="marca"><input type="checkbox" name="aceptar" value="1" required>Reemplazar de todas formas</label></div>`;
   });
@@ -536,9 +615,9 @@ async function vCelular() {
 async function vAjustes(_s, main) {
   const [u, c] = await Promise.all([leer('/usuarios'), leer('/categorias')]);
   main.innerHTML = html`${cabecera('Ajustes')}
-    <section class="bloque" style="margin-top:0"><h2>Curso</h2><form id="config" class="cuerpo" style="padding:0;display:grid;gap:1rem"><div class="rejilla">${campo('Curso', html`<input name="curso" required value="${E.config.curso}">`)}${campo('Año escolar', html`<input name="anio" required value="${E.config.anio}" inputmode="numeric" maxlength="4">`)}${campo('Colegio', html`<input name="colegio" required value="${E.config.colegio}">`, '', 'todo')}</div><p class="error" role="alert" hidden></p><div class="fila"><button class="b p">Guardar ajustes</button></div></form></section>
+    <section class="bloque" style="margin-top:0"><h2>Curso</h2><form id="config" class="cuerpo" style="padding:0;display:grid;gap:1rem"><div class="rejilla">${nivelYLetra(E.config.nivel, E.config.letra)}${campo('Año escolar', html`<input name="anio" required value="${E.config.anio}" inputmode="numeric" maxlength="4" ${E.anios.length > 1 ? new Crudo('readonly') : ''}>`, E.anios.length > 1 ? 'Para ver otro año, elígelo en el menú.' : '')}${campo('Colegio', html`<input name="colegio" required value="${E.config.colegio}">`, '', 'todo')}</div><p class="error" role="alert" hidden></p><div class="fila"><button class="b p">Guardar ajustes</button></div></form></section>
     <section class="bloque"><div class="fila entre"><h2>Usuarios</h2>${boton('nuevo-usuario', 'Agregar usuario', 'chico')}</div><table><tbody>${u.map((x) => html`<tr><td>${x.nombre}${!x.activo && html` <span class="ficha">Desactivado</span>`}<div class="suave">${x.usuario}</div></td><td>${PERFILES[x.rol]}</td><td class="der">${boton('editar-usuario', 'Editar', 'chico', x.id)}</td></tr>`)}</tbody></table></section>
-    <section class="bloque"><div class="fila entre"><h2>Categorías</h2>${boton('nueva-categoria', 'Agregar categoría', 'chico')}</div><div class="dos" style="grid-template-columns:repeat(auto-fit,minmax(min(100%,320px),1fr))">${[['ingreso', 'Ingresos'], ['gasto', 'Gastos']].map(([t, n]) => html`<div><h3>${n}</h3><ul class="lista">${c.filter((x) => x.tipo === t).map((x) => html`<li class="fila entre"><span>${x.nombre}${!x.activa && html` <span class="ficha">Desactivada</span>`}</span>${boton('editar-categoria', 'Editar', 'chico', x.id)}</li>`)}</ul></div>`)}</div></section>`;
+    <section class="bloque"><div class="fila entre"><h2>Categorías</h2>${boton('nueva-categoria', 'Agregar categoría', 'chico')}</div><div class="dos" style="grid-template-columns:repeat(auto-fit,minmax(min(100%,320px),1fr))">${[['ingreso', 'Ingresos'], ['gasto', 'Gastos']].map(([t, n]) => html`<div><h3>${n}</h3><ul class="lista">${c.filter((x) => x.tipo === t).map((x) => html`<li class="fila entre"><span>${x.nombre}${!x.activa && html` <span class="ficha">Desactivada</span>`}</span>${x.nombre === 'Saldo inicial' ? '' : boton('editar-categoria', 'Editar', 'chico', x.id)}</li>`)}</ul></div>`)}</div></section>`;
   alEnviar($('#config'), async (d) => { await api('PUT', '/configuracion', { ...d, respaldo_extra: E.config.respaldo_extra }); E = await leer('/estado'); avisar('Ajustes guardados'); mostrar(); });
 }
 async function formUsuario(id) {
@@ -555,6 +634,9 @@ async function formCategoria(id) {
 
 // ---------- Acciones ----------
 const HACER = {
+  'pasar-anio': pasarAnio, 'cerrar-anio': cerrarAnio, 'saldo-inicial': formSaldoInicial, 'ver-anio': elegirAnio,
+  'reabrir-anio': (anio) => pedirMotivo(`Reabrir ${anio}`, 'Podrás corregirlo. El saldo inicial de los años siguientes se recalcula solo. Cuando termines, vuelve a cerrarlo.', 'Reabrir año', async (d) => { await api('POST', `/anios/reabrir?anio=${anio}`, d); cerrar(); await elegirAnio(anio); avisar(`Año ${anio} abierto`); }),
+  'eliminar-anio': (anio) => { const c = abrir(`Eliminar ${anio}`, html`<form class="cuerpo" style="padding:0"><p>Se deshace el paso a ${anio}. Los años anteriores no cambian. Solo se puede mientras no tenga cuotas, movimientos ni actividades futuras.</p>${botones(`Eliminar ${anio}`)}</form>`); alEnviar($('form', c), async () => { await api('POST', `/anios/eliminar?anio=${anio}`); cerrar(); await elegirAnio(anio - 1); avisar(`Eliminaste el año ${anio}`); }); },
   filtros: (_, el) => { el.setAttribute('aria-expanded', el.getAttribute('aria-expanded') !== 'true'); },
   cerrar, salir: async () => { await api('POST', '/salir'); E.usuario = null; location.hash = ''; arrancar(); },
   'nuevo-ingreso': () => formMovimiento('ingreso'), 'nuevo-gasto': () => formMovimiento('gasto'),
@@ -570,7 +652,9 @@ const HACER = {
   },
   'nueva-cuota': () => formCuota(), 'editar-cuota': formCuota,
   'anular-cuota': (id) => pedirMotivo('Anular cuota', 'Los alumnos dejarán de deberla. Lo que ya se pagó pasará a cubrir otras cuotas o quedará a favor.', 'Anular cuota', async (d) => { await api('POST', `/cuotas/${id}/anular`, d); cerrar(); avisar('Cuota anulada'); mostrar(); }),
-  'nueva-persona': () => formPersona(), 'editar-persona': formPersona, 'nuevo-grupo': () => formGrupo(), 'editar-grupo': formGrupo,
+  'nueva-persona': () => formPersona(), baja: darDeBaja, 'eliminar-persona': eliminarPersona,
+  reactivar: async (id) => { await api('POST', `/personas/${id}/activo`, { activo: true }); avisar('Persona reactivada. Si es alumno, revisa sus cuotas'); mostrar(); },
+  'editar-persona': formPersona, 'nuevo-grupo': () => formGrupo(), 'editar-grupo': formGrupo,
   importar: () => {
     const c = abrir('Pegar lista desde Excel', html`<form class="cuerpo" style="padding:0"><p>En Excel, ordena las columnas así: alumno, apoderado, teléfono y correo. Copia las filas y pégalas aquí. Solo el nombre del alumno es obligatorio.</p>${campo('Lista', html`<textarea name="lista" rows="10" required placeholder="Ana Pérez	Marta Soto	+56 9 1234 5678	marta@correo.cl"></textarea>`)}${botones('Agregar alumnos')}</form>`);
     alEnviar($('form', c), async (d) => { const r = await api('POST', '/alumnos/importar', d); cerrar(); avisar(plural(r.cantidad, 'alumno agregado', 'alumnos agregados')); mostrar(); });
@@ -610,11 +694,11 @@ async function arrancar() {
     return;
   }
   $('#app').innerHTML = html`<div class="puerta"><div class="hoja"><h1>${nuevo ? 'Prepara la tesorería de tu curso' : 'Tesorería del curso'}</h1><form>
-    ${nuevo ? html`<div class="rejilla">${campo('Curso', html`<input name="curso" required maxlength="80" placeholder="7° Básico B">`)}${campo('Año escolar', html`<input name="anio" required inputmode="numeric" maxlength="4" value="${E.hoy.slice(0, 4)}">`)}${campo('Colegio', html`<input name="colegio" required maxlength="120">`, '', 'todo')}${campo('Dinero que ya tiene el fondo', html`<input class="monto" name="saldo_inicial" placeholder="0">`, 'Déjalo vacío si parte de cero.', 'todo')}${campo('Tu nombre', html`<input name="nombre" required maxlength="80" autocomplete="name">`, '', 'todo')}${campo('Usuario para entrar', html`<input name="usuario" required maxlength="40" autocomplete="username">`, 'Sin espacios ni tildes.')}${campo('Clave', html`<input type="password" name="clave" required minlength="8" autocomplete="new-password">`, 'Al menos 8 caracteres.')}</div>`
+    ${nuevo ? html`<div class="rejilla">${nivelYLetra(null, '')}${campo('Año escolar', html`<input name="anio" required inputmode="numeric" maxlength="4" value="${E.hoy.slice(0, 4)}">`)}${campo('Colegio', html`<input name="colegio" required maxlength="120">`, '', 'todo')}<div class="todo">${campoSaldo()}</div>${campo('Tu nombre', html`<input name="nombre" required maxlength="80" autocomplete="name">`, '', 'todo')}${campo('Usuario para entrar', html`<input name="usuario" required maxlength="40" autocomplete="username">`, 'Sin espacios ni tildes.')}${campo('Clave', html`<input type="password" name="clave" required minlength="8" autocomplete="new-password">`, 'Al menos 8 caracteres.')}</div>`
       : html`${E.demo && html`<p>Datos de ejemplo. Usuario: demo. Clave: demo1234</p>`}${campo('Usuario', html`<input name="usuario" required autocomplete="username" autofocus>`)}${campo('Clave', html`<input type="password" name="clave" required autocomplete="current-password">`)}<label class="marca"><input type="checkbox" name="recordar" value="1" checked>Mantener la sesión abierta en este equipo</label>`}
     <p class="error" role="alert" hidden></p><div class="fila"><button class="b p">${nuevo ? 'Crear tesorería' : 'Entrar'}</button>${nuevo && boton('traer', 'Traer un backup de otro equipo')}</div></form></div></div>`;
   prepararMontos($('#app'));
-  alEnviar($('form'), async (d) => { await api('POST', nuevo ? '/inicio' : '/entrar', nuevo ? { ...d, saldo_inicial: numeroDe(d.saldo_inicial) } : d); await arrancar(); });
+  alEnviar($('form'), async (d) => { await api('POST', nuevo ? '/inicio' : '/entrar', nuevo ? { ...d, saldo_inicial: saldoDe(d) } : d); await arrancar(); });
 }
 arrancar();
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
