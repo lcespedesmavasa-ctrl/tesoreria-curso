@@ -95,6 +95,57 @@ function permitirNegativo(form) {
 }
 const conNegativo = (d) => ({ autorizar_negativo: d.autorizar_negativo === '1', negativo_motivo: d.negativo_motivo });
 
+// ---------- Selección de uno, varios o todos ----------
+const casilla = (id, texto, puede = true) => (puede && edita('tesorero') ? html`<label class="sel"><input type="checkbox" data-sel value="${id}" aria-label="Seleccionar ${texto}"></label>` : '');
+const barraLote = (que, acciones) => edita('tesorero') && html`<div class="lote"><label class="marca sel"><input type="checkbox" data-todos>Seleccionar todos</label><span class="suave" data-cuantos aria-live="polite"></span><div class="fila" data-acciones hidden>${acciones.map(([a, t, c = '']) => html`<button type="button" class="b chico ${c}" data-hacer="lote" data-que="${que}" data-accion="${a}">${t}</button>`)}</div></div>`;
+document.addEventListener('change', (e) => {
+  const z = e.target.closest?.('[data-lote]');
+  if (!z || !e.target.matches('[data-sel], [data-todos]')) return;
+  const l = $$('[data-sel]', z), todos = $('[data-todos]', z);
+  if (e.target === todos) l.forEach((x) => { x.checked = todos.checked; });
+  const n = l.filter((x) => x.checked).length;
+  todos.checked = n > 0 && n === l.length; todos.indeterminate = n > 0 && n < l.length;
+  l.forEach((x) => (x.closest('tr') ?? x.closest('li')).classList.toggle('elegido', x.checked));
+  $('[data-cuantos]', z).textContent = n ? `${n} de ${l.length}` : '';
+  $('[data-acciones]', z).hidden = !n; $('.lote', z).classList.toggle('activo', n > 0);
+});
+const COSAS = { personas: ['persona', 'personas'], cuotas: ['cuota', 'cuotas'], movimientos: ['movimiento', 'movimientos'], grupos: ['grupo', 'grupos'], planes: ['actividad', 'actividades'], categorias: ['categoría', 'categorías'] };
+const LOTES = {
+  eliminar: ['Eliminar', 'Eliminaste', 'se eliminará', 'se eliminarán'], anular: ['Anular', 'Anulaste', 'se anulará', 'se anularán'], baja: ['Dar de baja a', 'Diste de baja a', 'quedará de baja', 'quedarán de baja'],
+  reactivar: ['Reactivar', 'Reactivaste', 'volverá a estar activa', 'volverán a estar activas'], monto: ['Cambiar el monto de', 'Cambiaste el monto de', 'cambiará', 'cambiarán'], categoria: ['Cambiar la categoría de', 'Cambiaste la categoría de', 'cambiará', 'cambiarán'],
+};
+const EXPLICA = {
+  'personas eliminar': 'Se quitarán también sus cuotas asignadas. No se puede deshacer, pero quedará anotado en el Historial.', 'personas baja': 'Ya no aparecerán al registrar movimientos nuevos y los alumnos dejarán de deber las cuotas que aún no vencen. Su historia se conserva.',
+  'personas reactivar': 'Volverán a aparecer al registrar movimientos. Revisa después las cuotas de los alumnos.', 'cuotas eliminar': 'Los alumnos dejarán de deberlas. Si había pagos, pasan a cubrir las cuotas que quedan. No se puede deshacer, pero quedará anotado en el Historial.',
+  'cuotas anular': 'Los alumnos dejarán de deberlas. Lo que ya se pagó pasará a cubrir otras cuotas o quedará a favor.', 'cuotas monto': 'Cambia lo que debe cada alumno, salvo quienes tienen una beca o rebaja.',
+  'movimientos anular': 'Dejarán de sumar en el saldo, pero seguirán visibles en el historial y en la rendición. No se puede deshacer.', 'movimientos categoria': 'El monto y el saldo no cambian. La categoría anterior queda en el historial.',
+};
+const nombres = (l) => html`<ul class="nombres">${l.map((x) => html`<li>${x.nombre ?? x}${x.razon && html`<div class="suave">${x.razon}</div>`}</li>`)}</ul>`;
+async function lote(que, accion, ids) {
+  const cosa = (n) => plural(n, ...COSAS[que]), [verbo, hecho, uno, varios] = LOTES[accion], conMotivo = ['anular', 'monto', 'categoria'].includes(accion), conValor = ['monto', 'categoria'].includes(accion);
+  const cats = accion === 'categoria' ? (await leer('/categorias')).filter((c) => c.activa && !c.es_cuota && c.nombre !== 'Saldo inicial') : [];
+  // Se prueba antes sin guardar, para decir exactamente qué va a cambiar y qué no.
+  const previo = conValor ? { hechos: ids, omitidos: [] } : await api('POST', '/lote', { que, accion, ids, motivo: 'Ensayo', ensayo: true });
+  const n = previo.hechos.length, salidas = (l) => (que === 'cuotas' && accion === 'eliminar' && l.length ? html`<button type="button" class="b chico" data-hacer="lote" data-que="cuotas" data-accion="anular" data-ids="${l.map((x) => x.id).join()}">Anular ${l.length === 1 ? 'esta cuota' : 'estas cuotas'}</button>` : que === 'personas' && accion === 'eliminar' && l.length ? html`<button type="button" class="b chico" data-hacer="lote" data-que="personas" data-accion="baja" data-ids="${l.map((x) => x.id).join()}">Dar de baja a ${l.length === 1 ? 'esta persona' : 'estas personas'}</button>` : '');
+  const noVan = (l, titulo) => (l.length ? html`<div class="archivos"><strong>${titulo}</strong>${nombres(l)}${salidas(l)}</div>` : '');
+  if (!n) return abrir(`${verbo} ${cosa(ids.length)}`, html`${noVan(previo.omitidos, 'No se puede:')}<div class="acciones"><button class="b" type="button" data-hacer="cerrar">Cerrar</button></div>`);
+  const c = abrir(`${verbo} ${cosa(n)}`, html`<form class="cuerpo" style="padding:0">${conValor ? html`<p>Elegiste ${cosa(n)}.</p>` : html`<p><strong>${n === 1 ? 'Este registro' : `Estos ${n} registros`} ${n === 1 ? uno : varios}:</strong></p>${nombres(previo.hechos)}`}<p>${EXPLICA[`${que} ${accion}`] ?? 'No se puede deshacer, pero quedará anotado en el Historial.'}</p>
+    ${noVan(previo.omitidos, previo.omitidos.length === 1 ? 'Este no cambiará:' : `Estos ${previo.omitidos.length} no cambiarán:`)}
+    ${que === 'personas' && accion === 'eliminar' ? html`<label class="marca"><input type="checkbox" name="aps" value="1">Si son alumnos, eliminar también a sus apoderados que queden sin alumnos ni movimientos</label>` : ''}
+    ${accion === 'monto' ? campo('Monto nuevo por alumno', html`<input class="monto" name="monto" required>`) : ''}
+    ${accion === 'categoria' ? campo('Categoría nueva', html`<select name="cat" required><option value="">Elige una categoría</option>${[['ingreso', 'Ingresos'], ['gasto', 'Gastos']].map(([t, x]) => html`<optgroup label="${x}">${opciones(cats.filter((k) => k.tipo === t).map((k) => [`${t}|${k.nombre}`, k.nombre]))}</optgroup>`)}</select>`) : ''}
+    ${conMotivo ? campo('Motivo', html`<input name="motivo" required maxlength="300">`, 'Quedará en el historial.') : ''}${botones(accion === 'eliminar' ? `Sí, eliminar ${cosa(n)}` : `${verbo} ${cosa(n)}`)}</form>`);
+  if (['eliminar', 'anular'].includes(accion)) $('button.p', c).classList.add('peligro');
+  alEnviar($('form', c), async (d) => {
+    const [tipo, categoria] = (d.cat ?? '').split('|');
+    const r = await api('POST', '/lote', { que, accion, ids, motivo: d.motivo, con_apoderados: d.aps === '1', ...(d.monto !== undefined && { monto: numeroDe(d.monto) }), ...(categoria && { tipo, categoria }) });
+    cerrar(); await mostrar();
+    const listo = r.hechos.length ? `${hecho} ${cosa(r.hechos.length)}` : 'No hubo cambios';
+    if (conValor && r.omitidos.length) abrir(listo, html`${noVan(r.omitidos, `${r.omitidos.length === 1 ? 'Uno no cambió' : `${r.omitidos.length} no cambiaron`}:`)}<div class="acciones"><button class="b p" type="button" data-hacer="cerrar">Entendido</button></div>`);
+    else avisar(listo);
+  });
+}
+
 // ---------- Gráficos ----------
 function graficoMeses(datos) {
   if (!datos.length) return html`<p class="vacio">El gráfico aparecerá cuando registres movimientos.</p>`;
@@ -168,10 +219,11 @@ function celdaComprobante(m) {
   if (m.tipo !== 'gasto') return '';
   return edita('tesorero', 'ayudante') ? html`<button type="button" class="b chico falta" data-hacer="ver-movimiento" data-id="${m.id}">Falta, adjuntar</button>` : html`<span class="ficha ojo">Falta</span>`;
 }
-function tablaMov(l, vacio = 'Todavía no hay movimientos. Registra el primer ingreso para comenzar.') {
+function tablaMov(l, vacio, elegir = false) {
+  vacio ??= 'Todavía no hay movimientos. Registra el primer ingreso para comenzar.';
   if (!l.length) return html`<p class="vacio">${vacio}</p>`;
   return html`<div class="rueda"><table class="movs"><thead><tr><th class="c-num">N°</th><th class="c-fecha">Fecha</th><th class="c-det">Detalle</th><th class="c-comp">Comprobante</th><th class="c-ing der">Ingreso</th><th class="c-gas der">Gasto</th><th class="c-sal der">Saldo</th></tr></thead><tbody>
-    ${l.map((m) => html`<tr class="clic ${m.estado === 'anulado' ? 'anulado' : ''}" data-hacer="ver-movimiento" data-id="${m.id}"><td class="num c-num">${m.id}</td><td class="num c-fecha">${fecha(m.fecha)}</td>
+    ${l.map((m) => html`<tr class="clic ${m.estado === 'anulado' ? 'anulado' : ''}" data-hacer="ver-movimiento" data-id="${m.id}"><td class="num c-num">${elegir && casilla(m.id, `el movimiento N° ${m.id}`, m.estado === 'vigente' && !m.es_inicial)}<span>${m.id}</span></td><td class="num c-fecha">${fecha(m.fecha)}</td>
       <td class="c-det"><button type="button" class="enlace" data-hacer="ver-movimiento" data-id="${m.id}">${m.descripcion}${m.es_cuota ? ` de ${m.persona}` : ''}</button><div class="suave">${m.categoria}. ${m.contraparte}${!m.es_cuota && m.alcance !== 'curso' ? `. Para ${m.persona ?? m.grupo}` : ''}</div></td>
       <td class="c-comp">${celdaComprobante(m)}</td>
       <td class="der num c-ing">${m.tipo === 'ingreso' && pesos(m.monto)}</td><td class="der num c-gas">${m.tipo === 'gasto' && pesos(m.monto)}</td><td class="der num c-sal">${m.saldo === null || m.saldo === undefined ? '' : pesos(m.saldo)}</td></tr>`)}</tbody></table></div>`;
@@ -189,7 +241,7 @@ async function vMovimientos(sub, main) {
       ${campo('Buscar', html`<input type="search" name="q" value="${F.q}" placeholder="Nombre, detalle o monto">`)}
       <button type="button" class="b mas-filtros" data-hacer="filtros" aria-expanded="${F.desde || F.hasta || F.tipo || F.categoria || F.sin || F.anulados ? 'true' : 'false'}">Filtrar por fecha, tipo o categoría</button>
       <label class="marca"><input type="checkbox" name="sin" value="1" ${marcado(F.sin)}>Sin comprobante</label><label class="marca"><input type="checkbox" name="anulados" value="1" ${marcado(F.anulados)}>Mostrar anulados</label></form>
-    <section class="bloque" id="resultado"></section>`;
+    <section class="bloque" id="resultado" data-lote></section>`;
   let n = 0;
   const cargar = async () => {
     const yo = ++n;
@@ -201,7 +253,7 @@ async function vMovimientos(sub, main) {
       if (yo !== n || !z.isConnected) return;
       const l = c.filas.filter((m) => !sin || (!m.comprobantes && m.estado === 'vigente'));
       const s = (t) => l.filter((m) => m.tipo === t && m.estado === 'vigente' && !m.es_inicial).reduce((x, m) => x + m.monto, 0);
-      z.innerHTML = html`<p class="suave">Saldo inicial ${E.periodo.anio}: ${pesos(E.periodo.saldo_inicial)}${E.periodo.viene_de && `, que viene de ${E.periodo.viene_de}`}. ${plural(l.length, 'movimiento', 'movimientos')}. Ingresos: ${pesos(s('ingreso'))}. Gastos: ${pesos(s('gasto'))}. Los más recientes van primero.</p>${tablaMov(l.reverse(), 'Ningún movimiento coincide con estos filtros.')}`;
+      z.innerHTML = html`<p class="suave">Saldo inicial ${E.periodo.anio}: ${pesos(E.periodo.saldo_inicial)}${E.periodo.viene_de && `, que viene de ${E.periodo.viene_de}`}. ${plural(l.length, 'movimiento', 'movimientos')}. Ingresos: ${pesos(s('ingreso'))}. Gastos: ${pesos(s('gasto'))}. Los más recientes van primero.</p>${l.some((m) => m.estado === 'vigente' && !m.es_inicial) ? barraLote('movimientos', [['anular', 'Anular', 'peligro'], ['categoria', 'Cambiar categoría']]) : ''}${tablaMov(l.reverse(), 'Ningún movimiento coincide con estos filtros.', true)}`;
     } catch (e) { z.innerHTML = html`<p class="error">${e.message}</p>`; }
   };
   $('#filtros').addEventListener('input', () => { clearTimeout(cargar.t); cargar.t = setTimeout(cargar, 200); });
@@ -213,7 +265,8 @@ async function vMovimientos(sub, main) {
 async function formMovimiento(tipo, previo = null, inicial = {}) {
   const [cats, personas, grupos, est] = await Promise.all([leer('/categorias'), leer('/personas'), leer('/grupos'), leer('/alumnos')]);
   const m = previo ?? { fecha: E.hoy, forma_pago: 'Transferencia', alcance: 'curso', ...inicial };
-  const propias = cats.filter((c) => c.tipo === tipo && (c.activa || c.nombre === m.categoria) && (c.nombre !== 'Saldo inicial' || c.nombre === m.categoria));
+  const propias = cats.filter((c) => c.tipo === tipo && (c.activa || c.nombre === m.categoria) && (c.nombre !== 'Saldo inicial' || c.nombre === m.categoria) && (c.nombre !== 'Otros' || previo));
+  const hayOtros = !previo && !cats.some((c) => c.tipo === tipo && c.nombre === 'Otros' && !c.activa);
   const cuota = propias.find((c) => c.es_cuota)?.nombre;
   const deudas = (id) => (est.alumnos.find((a) => a.id === id)?.deudas ?? []).filter((d) => d.pendiente || d.anio === m.cuota_anio);
   const alumnos = personas.filter((p) => p.tipo === 'alumno' && (p.activo || p.id === m.persona_id || deudas(p.id).length));
@@ -221,12 +274,13 @@ async function formMovimiento(tipo, previo = null, inicial = {}) {
   const tipos = { alumno: 'Alumnos', apoderado: 'Apoderados', profesor: 'Profesores' };
   const c = abrir(previo ? `Corregir movimiento N° ${previo.id}` : `Registrar ${tipo}${E.anios.length > 1 ? ` en ${E.periodo.anio}` : ''}`, html`<form class="cuerpo" style="padding:0"><div class="rejilla">
     ${campo('Monto en pesos', html`<input class="monto" name="monto" value="${m.monto}" required placeholder="0">`)}${campo('Fecha', html`<input type="date" name="fecha" value="${m.fecha}" max="${E.hoy}" required>`)}
-    ${campo('Categoría', html`<select name="categoria" required>${opciones([['', 'Elige una categoría'], ...propias.map((x) => [x.nombre, x.nombre]), ['*', 'Otra (escribir)']], m.categoria)}</select>`)}
+    ${campo('Categoría', html`<select name="categoria" required>${opciones([['', 'Elige una categoría'], ...propias.map((x) => [x.nombre, x.nombre]), ...(hayOtros ? [['Otros', 'Otros (escribir el nombre)']] : []), ['*', 'Crear una categoría nueva']], m.categoria)}</select>`, hayOtros ? '¿No está en la lista? Elige Otros y escribe su nombre.' : '')}
     ${campo('Forma de pago', html`<select name="forma_pago">${opciones(E.formas_pago.map((x) => [x, x]), m.forma_pago)}</select>`)}
+    ${hayOtros ? html`<div data-si="otros" class="todo">${campo(`Nombre del ${tipo}`, html`<input name="otro_nombre" maxlength="100" placeholder="${tipo === 'gasto' ? 'Por ejemplo: reparación del proyector' : 'Por ejemplo: aporte del centro de padres'}">`, 'Aparecerá con este nombre en Movimientos y en la rendición.')}</div>` : ''}
     <div data-si="otra" class="todo">${campo('Nombre de la nueva categoría', html`<input name="categoria_nueva" maxlength="60">`)}</div>
     <div data-si="cuota" class="todo rejilla">${campo('Alumno', html`<select name="alumno_id">${opciones([['', 'Elige un alumno'], ...alumnos.map((x) => [x.id, x.nombre])], m.persona_id)}</select>`)}
       ${campo('Apoderado que paga', html`<select name="apoderado_id"></select>`)}<div data-si="deuda" class="todo">${campo('Qué cuotas paga', html`<select name="cuota_anio"></select>`)}</div><div class="todo suave" data-deuda></div></div>
-    ${campo('Descripción', html`<input name="descripcion" value="${m.descripcion}" maxlength="300" placeholder="${tipo === 'gasto' ? 'Por ejemplo: torta para la convivencia' : 'Por ejemplo: rifa de mayo'}">`, '', 'todo')}
+    ${campo(html`<span data-rotulo>Descripción</span>`, html`<input name="descripcion" value="${m.descripcion}" maxlength="300" placeholder="${tipo === 'gasto' ? 'Por ejemplo: torta para la convivencia' : 'Por ejemplo: rifa de mayo'}">`, '', 'todo')}
     <div data-si="normal" class="todo rejilla">${campo(tipo === 'gasto' ? 'Proveedor o beneficiario' : 'Origen', html`<input name="contraparte" value="${m.es_cuota ? '' : m.contraparte}" maxlength="120" placeholder="${tipo === 'gasto' ? 'A quién se le pagó' : 'De dónde viene el dinero'}">`)}
       ${campo('Corresponde a', html`<select name="alcance">${opciones([['curso', 'Todo el curso'], ['grupo', 'Un grupo'], ['persona', 'Una persona']], m.es_cuota ? 'curso' : m.alcance)}</select>`)}
       <div data-si="persona" class="todo">${campo('Persona', html`<select name="persona_id"><option value="">Elige una persona</option>${Object.entries(tipos).map(([k, t]) => html`<optgroup label="${t}">${opciones(otros.filter((p) => p.tipo === k).map((p) => [p.id, p.nombre]), m.persona_id)}</optgroup>`)}</select>`)}</div>
@@ -240,10 +294,13 @@ async function formMovimiento(tipo, previo = null, inicial = {}) {
   let mostrado = null;
   const refrescar = () => {
     const esCuota = x.categoria.value && x.categoria.value === cuota;
-    const ver = { otra: x.categoria.value === '*', cuota: esCuota, normal: !esCuota, persona: x.alcance.value === 'persona', grupo: x.alcance.value === 'grupo' };
+    const esOtros = hayOtros && x.categoria.value === 'Otros';
+    const ver = { otros: esOtros, otra: x.categoria.value === '*', cuota: esCuota, normal: !esCuota, persona: x.alcance.value === 'persona', grupo: x.alcance.value === 'grupo' };
     $$('[data-si]', f).forEach((n) => { n.hidden = !ver[n.dataset.si]; });
-    x.descripcion.placeholder = esCuota ? 'Opcional' : tipo === 'gasto' ? 'Por ejemplo: torta para la convivencia' : 'Por ejemplo: rifa de mayo';
-    x.descripcion.required = !esCuota; x.contraparte.required = !esCuota; x.alumno_id.required = !!esCuota; x.categoria_nueva.required = ver.otra;
+    if (hayOtros) x.otro_nombre.required = esOtros;
+    $('[data-rotulo]', f).textContent = esOtros ? 'Detalle' : 'Descripción';
+    x.descripcion.placeholder = esCuota ? 'Opcional' : esOtros ? 'Opcional: para qué fue, quién lo pidió, cantidad' : tipo === 'gasto' ? 'Por ejemplo: torta para la convivencia' : 'Por ejemplo: rifa de mayo';
+    x.descripcion.required = !esCuota && !esOtros; x.descripcion.maxLength = esOtros ? 190 : 300; x.contraparte.required = !esCuota; x.alumno_id.required = !!esCuota; x.categoria_nueva.required = ver.otra;
     const al = alumnos.find((a) => a.id === Number(x.alumno_id.value));
     const antes = x.apoderado_id.value || m.apoderado_id;
     const aps = al ? personas.filter((p) => al.apoderados.includes(p.id) || (p.id === m.apoderado_id && al.id === m.persona_id)) : [];
@@ -262,7 +319,7 @@ async function formMovimiento(tipo, previo = null, inicial = {}) {
   let creado = 0;
   alEnviar(f, async (d) => {
     const esCuota = d.categoria === cuota;
-    const datos = { tipo, fecha: d.fecha, monto: numeroDe(d.monto), categoria: d.categoria === '*' ? d.categoria_nueva : d.categoria, forma_pago: d.forma_pago, descripcion: d.descripcion, contraparte: d.contraparte, alcance: d.alcance,
+    const datos = { tipo, fecha: d.fecha, monto: numeroDe(d.monto), categoria: d.categoria === '*' ? d.categoria_nueva : d.categoria, forma_pago: d.forma_pago, descripcion: hayOtros && d.categoria === 'Otros' ? [d.otro_nombre.trim(), d.descripcion.trim()].filter(Boolean).join(': ') : d.descripcion, contraparte: d.contraparte, alcance: d.alcance,
       persona_id: Number(esCuota ? d.alumno_id : d.persona_id) || null, grupo_id: Number(d.grupo_id) || null, apoderado_id: Number(d.apoderado_id) || null, cuota_anio: esCuota ? Number(d.cuota_anio) || null : null, ...conNegativo(d) };
     if (previo) { await api('PUT', '/movimientos/' + previo.id, { ...datos, motivo: d.motivo, version: previo.version }); avisar('Corrección guardada'); await mostrar(); return verMovimiento(previo.id); }
     creado = (await api('POST', '/movimientos', datos)).id;
@@ -310,7 +367,7 @@ async function subir(id, archivos) {
   }
   return fallas;
 }
-const CAMPOS = { fecha: 'Fecha', monto: 'Monto', categoria: 'Categoría', forma_pago: 'Forma de pago', descripcion: 'Descripción', contraparte: 'Origen o proveedor', alcance: 'Corresponde a', persona: 'Persona', grupo: 'Grupo', apoderado: 'Apoderado', nombre: 'Nombre', telefono: 'Teléfono', correo: 'Correo', activo: 'Activo', activa: 'Activa', vencimiento: 'Vencimiento', estado: 'Estado', apoderados: 'Apoderados', rol: 'Perfil', curso: 'Curso', colegio: 'Colegio', anio: 'Año', respaldo_extra: 'Segunda carpeta de respaldo', cuotas_futuras_eximidas: 'Cuotas futuras eximidas', cuotas_quitadas: 'Cuotas quitadas', cuota_anio: 'Paga cuotas impagas del año', saldo: 'Saldo', saldo_inicial: 'Saldo inicial', saldo_final: 'Saldo final', tipo: 'Tipo', alumno: 'Alumno', cuota: 'Cuota', alumnos: 'Alumnos', retirado: 'Retirado' };
+const CAMPOS = { fecha: 'Fecha', monto: 'Monto', categoria: 'Categoría', forma_pago: 'Forma de pago', descripcion: 'Descripción', contraparte: 'Origen o proveedor', alcance: 'Corresponde a', persona: 'Persona', grupo: 'Grupo', apoderado: 'Apoderado', nombre: 'Nombre', telefono: 'Teléfono', correo: 'Correo', activo: 'Activo', activa: 'Activa', vencimiento: 'Vencimiento', estado: 'Estado', apoderados: 'Apoderados', rol: 'Perfil', curso: 'Curso', colegio: 'Colegio', anio: 'Año', respaldo_extra: 'Segunda carpeta de respaldo', cuotas_futuras_eximidas: 'Cuotas futuras eximidas', cuotas_quitadas: 'Cuotas quitadas', integrantes: 'Integrantes', cuota_anio: 'Paga cuotas impagas del año', saldo: 'Saldo', saldo_inicial: 'Saldo inicial', saldo_final: 'Saldo final', tipo: 'Tipo', alumno: 'Alumno', cuota: 'Cuota', alumnos: 'Alumnos', retirado: 'Retirado' };
 const valor = (k, v) => (v === null || v === undefined || v === '' ? 'vacío' : ['monto', 'saldo', 'saldo_inicial', 'saldo_final'].includes(k) ? pesos(v) : ['fecha', 'vencimiento'].includes(k) ? fecha(v) : ['activo', 'activa', 'retirado'].includes(k) ? (v ? 'sí' : 'no') : Array.isArray(v) ? v.join(', ') || 'ninguno' : v);
 function cambios(h) {
   const a = h.antes ?? {}, d = h.despues ?? {};
@@ -360,18 +417,18 @@ async function vCuotas(sub) {
 }
 async function vDefinidas(pest) {
   const l = await leer('/cuotas');
-  return html`${cabecera('Alumnos y cuotas', edita('tesorero') && boton('nueva-cuota', 'Definir cuotas', 'p'))}${pest}<section class="bloque" style="margin-top:0;border-top:0">${l.length ? html`<div class="rueda"><table><thead><tr><th>Cuota</th><th>Vence</th><th class="der">Monto</th><th class="der">Cobrado</th><th class="der">Esperado</th><th>Alumnos al día</th><th></th></tr></thead><tbody>
-    ${l.map((c) => html`<tr class="${c.estado === 'anulada' ? 'anulado' : ''}"><td>${c.nombre}</td><td class="num">${fecha(c.vencimiento)}</td><td class="der num">${pesos(c.monto)}</td><td class="der num">${pesos(c.recaudado)}</td><td class="der num">${pesos(c.esperado)}</td><td>${c.estado === 'anulada' ? html`<span class="ficha mal">Anulada</span>` : `${c.pagadas} de ${c.alumnos}`}</td><td class="der">${c.estado === 'vigente' && edita('tesorero') && html`${boton('editar-cuota', 'Corregir', 'chico', c.id)} ${boton('anular-cuota', 'Anular', 'chico peligro', c.id)}`}</td></tr>`)}</tbody></table></div>`
+  return html`${cabecera('Alumnos y cuotas', edita('tesorero') && boton('nueva-cuota', 'Definir cuotas', 'p'))}${pest}<section class="bloque" data-lote style="margin-top:0;border-top:0">${l.length ? html`${barraLote('cuotas', [['eliminar', 'Eliminar', 'peligro'], ['anular', 'Anular'], ['monto', 'Cambiar monto']])}<div class="rueda"><table><thead><tr><th>Cuota</th><th>Vence</th><th class="der">Monto</th><th class="der">Cobrado</th><th class="der">Esperado</th><th>Alumnos al día</th><th></th></tr></thead><tbody>
+    ${l.map((c) => html`<tr class="${c.estado === 'anulada' ? 'anulado' : ''}"><td>${casilla(c.id, `${c.nombre}, ${fecha(c.vencimiento)}`)}${c.nombre}</td><td class="num">${fecha(c.vencimiento)}</td><td class="der num">${pesos(c.monto)}</td><td class="der num">${pesos(c.recaudado)}</td><td class="der num">${pesos(c.esperado)}</td><td>${c.estado === 'anulada' ? html`<span class="ficha mal">Anulada</span>` : `${c.pagadas} de ${c.alumnos}`}</td><td class="der">${edita('tesorero') && html`<div class="de-persona">${c.estado === 'vigente' ? boton('editar-cuota', 'Corregir', 'chico', c.id) : ''}${boton('eliminar-cuota', 'Eliminar', 'chico peligro', c.id)}</div>`}</td></tr>`)}</tbody></table></div>`
     : html`<p class="vacio">Aún no hay cuotas. Puedes crear las de todo el año en un solo paso.</p>`}</section>`;
 }
 async function vPersonas(pest) {
   const [p, g] = await Promise.all([leer('/personas'), leer('/grupos')]);
   const nom = new Map(p.map((x) => [x.id, x.nombre]));
   const ed = (x) => edita('tesorero') && accionesPersona(x);
-  const tabla = (tipo, titulo, vacio) => { const l = p.filter((x) => x.tipo === tipo); return html`<h2 style="margin-top:1.4rem">${titulo} (${l.filter((x) => x.activo).length})</h2>${l.length ? html`<div class="rueda"><table><thead><tr><th>Nombre</th>${tipo === 'alumno' ? html`<th>Apoderados</th>` : html`<th>Teléfono</th><th>Correo</th>`}<th></th></tr></thead><tbody>${l.map((x) => html`<tr><td>${x.nombre}${!x.activo && html` <span class="ficha">Inactivo</span>`}</td>${tipo === 'alumno' ? html`<td>${x.apoderados.length ? x.apoderados.map((i) => nom.get(i)).join(', ') : html`<span class="ficha ojo">Sin apoderado</span>`}</td>` : html`<td>${x.telefono}</td><td>${x.correo}</td>`}<td class="der">${ed(x)}</td></tr>`)}</tbody></table></div>` : html`<p class="suave">${vacio}</p>`}`; };
+  const tabla = (tipo, titulo, vacio) => { const l = p.filter((x) => x.tipo === tipo); return html`<h2 style="margin-top:1.4rem">${titulo} (${l.filter((x) => x.activo).length})</h2>${l.length ? html`<div data-lote>${barraLote('personas', [['eliminar', 'Eliminar', 'peligro'], ['baja', 'Dar de baja'], ...(l.some((x) => !x.activo) ? [['reactivar', 'Reactivar']] : [])])}<div class="rueda"><table><thead><tr><th>Nombre</th>${tipo === 'alumno' ? html`<th>Apoderados</th>` : html`<th>Teléfono</th><th>Correo</th>`}<th></th></tr></thead><tbody>${l.map((x) => html`<tr><td>${casilla(x.id, x.nombre)}${x.nombre}${!x.activo && html` <span class="ficha">Inactivo</span>`}</td>${tipo === 'alumno' ? html`<td>${x.apoderados.length ? x.apoderados.map((i) => nom.get(i)).join(', ') : html`<span class="ficha ojo">Sin apoderado</span>`}</td>` : html`<td>${x.telefono}</td><td>${x.correo}</td>`}<td class="der">${ed(x)}</td></tr>`)}</tbody></table></div></div>` : html`<p class="suave">${vacio}</p>`}`; };
   return html`${cabecera('Alumnos y cuotas', edita('tesorero') && html`${boton('importar', 'Pegar lista desde Excel', 'p')}${boton('nueva-persona', 'Agregar persona')}${boton('nuevo-grupo', 'Crear grupo')}`)}${pest}<section class="bloque" style="margin-top:0;border-top:0">
     ${tabla('alumno', 'Alumnos', 'Pega la lista desde Excel o agrégalos uno por uno.')}${tabla('apoderado', 'Apoderados', 'Se crean junto con cada alumno.')}${tabla('profesor', 'Profesores', 'Agrégalos para asociarles regalos.')}
-    <h2 style="margin-top:1.4rem">Grupos</h2>${g.length ? html`<ul class="lista">${g.map((x) => html`<li class="fila entre"><span><strong>${x.nombre}</strong>${!x.activo && html` <span class="ficha">Inactivo</span>`} <span class="suave">${x.miembros.map((i) => nom.get(i)).join(', ')}</span></span>${edita('tesorero') && boton('editar-grupo', 'Editar', 'chico', x.id)}</li>`)}</ul>` : html`<p class="suave">Sirven para asociar gastos a varias personas, por ejemplo una comisión.</p>`}</section>`;
+    <h2 style="margin-top:1.4rem">Grupos</h2>${g.length ? html`<div data-lote>${barraLote('grupos', [['eliminar', 'Eliminar', 'peligro']])}<ul class="lista">${g.map((x) => html`<li class="fila entre"><span>${casilla(x.id, x.nombre)}<strong>${x.nombre}</strong>${!x.activo && html` <span class="ficha">Inactivo</span>`} <span class="suave">${x.miembros.map((i) => nom.get(i)).join(', ')}</span></span>${edita('tesorero') && boton('editar-grupo', 'Editar', 'chico', x.id)}</li>`)}</ul></div>` : html`<p class="suave">Sirven para asociar gastos a varias personas, por ejemplo una comisión.</p>`}</section>`;
 }
 async function verAlumno(id) {
   const a = await leer('/alumnos/' + id);
@@ -491,7 +548,7 @@ async function vProyecciones() {
     <section class="bloque"><h2>Cómo se llega a esas cifras</h2><p>${c.exigible ? `Hasta hoy se ha pagado el ${porcentaje(c.cobrado, c.exigible)} de las cuotas vencidas (${pesos(c.cobrado)} de ${pesos(c.exigible)}). El escenario "al ritmo actual" aplica esa proporción a lo que falta por cobrar.` : 'Aún no vence ninguna cuota, así que ambos escenarios suponen que se cobra todo.'} Son estimaciones, no dinero disponible.</p>
     ${p.filas.length ? html`<div class="rueda"><table><thead><tr><th>Mes</th><th class="der">Cuotas por cobrar</th><th class="der">Cuotas al ritmo actual</th><th class="der">Otras actividades</th><th class="der">Gastos previstos</th><th class="der">Saldo si se cobra todo</th><th class="der">Saldo al ritmo actual</th></tr></thead><tbody>${p.filas.map((f) => html`<tr><td>${f.mes === 'anterior' ? 'Cuotas impagas de años anteriores' : f.mes === 'vencido' ? 'Cuotas ya vencidas' : mes(f.mes)}</td>${['cuotas', 'cuotas_prudente', 'ingresos', 'gastos', 'saldo_total', 'saldo_prudente'].map((k) => html`<td class="der num">${pesos(f[k])}</td>`)}</tr>`)}</tbody>
       <tfoot><tr><td>Total</td>${['cuotas', 'cuotas_prudente', 'ingresos', 'gastos', 'saldo_total', 'saldo_prudente'].map((k) => html`<td class="der num">${pesos(p[k])}</td>`)}</tr></tfoot></table></div>` : html`<p class="vacio">Define cuotas o agrega actividades futuras para ver la proyección.</p>`}</section>
-    <section class="bloque"><h2>Actividades futuras</h2>${p.planes.length ? html`<div class="rueda"><table><thead><tr><th>Actividad</th><th>Fecha</th><th>Tipo</th><th class="der">Monto esperado</th><th>Estado</th><th></th></tr></thead><tbody>${p.planes.map((x) => html`<tr><td>${x.nombre}</td><td class="num">${fecha(x.fecha)}</td><td>${x.tipo === 'ingreso' ? 'Ingreso' : 'Gasto'}</td><td class="der num">${pesos(x.monto)}</td><td><span class="ficha ${est[x.estado][1]}">${est[x.estado][0]}</span></td><td class="der">${edita('tesorero') && boton('editar-plan', 'Editar', 'chico', x.id)}</td></tr>`)}</tbody></table></div><p class="suave" style="margin-top:.8rem">Cuando una actividad ocurra, registra el dinero real en Movimientos y márcala como realizada para no contarla dos veces.</p>` : html`<p class="suave">Agrega rifas, bingos o gastos que planean hacer, con su monto esperado.</p>`}</section>`;
+    <section class="bloque" data-lote><h2>Actividades futuras</h2>${p.planes.length ? html`${barraLote('planes', [['eliminar', 'Eliminar', 'peligro']])}<div class="rueda"><table><thead><tr><th>Actividad</th><th>Fecha</th><th>Tipo</th><th class="der">Monto esperado</th><th>Estado</th><th></th></tr></thead><tbody>${p.planes.map((x) => html`<tr><td>${casilla(x.id, x.nombre)}${x.nombre}</td><td class="num">${fecha(x.fecha)}</td><td>${x.tipo === 'ingreso' ? 'Ingreso' : 'Gasto'}</td><td class="der num">${pesos(x.monto)}</td><td><span class="ficha ${est[x.estado][1]}">${est[x.estado][0]}</span></td><td class="der">${edita('tesorero') && boton('editar-plan', 'Editar', 'chico', x.id)}</td></tr>`)}</tbody></table></div><p class="suave" style="margin-top:.8rem">Cuando una actividad ocurra, registra el dinero real en Movimientos y márcala como realizada para no contarla dos veces.</p>` : html`<p class="suave">Agrega rifas, bingos o gastos que planean hacer, con su monto esperado.</p>`}</section>`;
 }
 async function formPlan(id) {
   const x = id ? (await leer('/proyeccion')).planes.find((p) => p.id === id) : { tipo: 'ingreso', fecha: E.hoy.startsWith(E.periodo.anio) ? E.hoy : `${E.periodo.anio}-03-31`, estado: 'pendiente' };
@@ -615,10 +672,18 @@ async function vCelular() {
 async function vAjustes(_s, main) {
   const [u, c] = await Promise.all([leer('/usuarios'), leer('/categorias')]);
   main.innerHTML = html`${cabecera('Ajustes')}
-    <section class="bloque" style="margin-top:0"><h2>Curso</h2><form id="config" class="cuerpo" style="padding:0;display:grid;gap:1rem"><div class="rejilla">${nivelYLetra(E.config.nivel, E.config.letra)}${campo('Año escolar', html`<input name="anio" required value="${E.config.anio}" inputmode="numeric" maxlength="4" ${E.anios.length > 1 ? new Crudo('readonly') : ''}>`, E.anios.length > 1 ? 'Para ver otro año, elígelo en el menú.' : '')}${campo('Colegio', html`<input name="colegio" required value="${E.config.colegio}">`, '', 'todo')}</div><p class="error" role="alert" hidden></p><div class="fila"><button class="b p">Guardar ajustes</button></div></form></section>
+    <section class="bloque" style="margin-top:0"><h2>Curso</h2><form id="config" class="cuerpo" style="padding:0;display:grid;gap:1rem"><div class="rejilla">${nivelYLetra(E.config.nivel, E.config.letra)}${campo('Año escolar', html`<input name="anio" required value="${E.config.anio}" inputmode="numeric" maxlength="4" ${E.anios.length > 1 ? new Crudo('readonly') : ''}>`, E.anios.length > 1 ? 'Para ver otro año, elígelo en el menú.' : 'Cámbialo solo si está mal escrito. Para avanzar al año siguiente, entra a Años.')}${campo('Colegio', html`<input name="colegio" required value="${E.config.colegio}">`, '', 'todo')}</div><p class="error" role="alert" hidden></p><div class="fila"><button class="b p">Guardar ajustes</button></div></form></section>
     <section class="bloque"><div class="fila entre"><h2>Usuarios</h2>${boton('nuevo-usuario', 'Agregar usuario', 'chico')}</div><table><tbody>${u.map((x) => html`<tr><td>${x.nombre}${!x.activo && html` <span class="ficha">Desactivado</span>`}<div class="suave">${x.usuario}</div></td><td>${PERFILES[x.rol]}</td><td class="der">${boton('editar-usuario', 'Editar', 'chico', x.id)}</td></tr>`)}</tbody></table></section>
-    <section class="bloque"><div class="fila entre"><h2>Categorías</h2>${boton('nueva-categoria', 'Agregar categoría', 'chico')}</div><div class="dos" style="grid-template-columns:repeat(auto-fit,minmax(min(100%,320px),1fr))">${[['ingreso', 'Ingresos'], ['gasto', 'Gastos']].map(([t, n]) => html`<div><h3>${n}</h3><ul class="lista">${c.filter((x) => x.tipo === t).map((x) => html`<li class="fila entre"><span>${x.nombre}${!x.activa && html` <span class="ficha">Desactivada</span>`}</span>${x.nombre === 'Saldo inicial' ? '' : boton('editar-categoria', 'Editar', 'chico', x.id)}</li>`)}</ul></div>`)}</div></section>`;
-  alEnviar($('#config'), async (d) => { await api('PUT', '/configuracion', { ...d, respaldo_extra: E.config.respaldo_extra }); E = await leer('/estado'); avisar('Ajustes guardados'); mostrar(); });
+    <section class="bloque"><div class="fila entre"><h2>Categorías</h2>${boton('nueva-categoria', 'Agregar categoría', 'chico')}</div><div class="dos" style="grid-template-columns:repeat(auto-fit,minmax(min(100%,320px),1fr))">${[['ingreso', 'Ingresos'], ['gasto', 'Gastos']].map(([t, n]) => html`<div data-lote><h3>${n}</h3>${barraLote('categorias', [['eliminar', 'Eliminar', 'peligro']])}<ul class="lista">${c.filter((x) => x.tipo === t).map((x) => html`<li class="fila entre"><span>${casilla(x.id, x.nombre, !x.es_cuota && x.nombre !== 'Saldo inicial')}${x.nombre}${!x.activa && html` <span class="ficha">Desactivada</span>`}</span>${x.nombre === 'Saldo inicial' ? '' : boton('editar-categoria', 'Editar', 'chico', x.id)}</li>`)}</ul></div>`)}</div></section>`;
+  const guardar = async (d) => { await api('PUT', '/configuracion', { ...d, respaldo_extra: E.config.respaldo_extra }); E = await leer('/estado'); avisar('Ajustes guardados'); mostrar(); };
+  alEnviar($('#config'), async (d) => {
+    const de = `${E.niveles[E.config.nivel] ?? E.config.curso} ${E.config.anio}`, a = `${E.niveles[d.nivel]} ${d.anio}`;
+    if (de === a) return guardar(d);
+    // Cambiar aquí el curso o el año corrige el actual. No es lo mismo que pasar al siguiente.
+    const c = abrir('Corregir el curso o el año', html`<form class="cuerpo" style="padding:0"><p>Vas a cambiar <strong>${de}</strong> por <strong>${a}</strong>. Todo lo registrado quedará en ${a} y ${de} dejará de existir.</p><p>Hazlo solo si estaba mal escrito. Si terminaste el año y quieres seguir con el próximo, usa Años: así se conserva ${de} y su saldo pasa al siguiente.</p><div><a class="b" href="#anios" data-hacer="cerrar">Ir a Años</a></div>${botones(`Corregir a ${a}`)}</form>`);
+    $('#config').reset();
+    alEnviar($('form', c), async () => { await guardar(d); cerrar(); });
+  });
 }
 async function formUsuario(id) {
   const x = id ? (await leer('/usuarios')).find((u) => u.id === id) : { rol: 'ayudante', activo: 1 };
@@ -637,6 +702,8 @@ const HACER = {
   'pasar-anio': pasarAnio, 'cerrar-anio': cerrarAnio, 'saldo-inicial': formSaldoInicial, 'ver-anio': elegirAnio,
   'reabrir-anio': (anio) => pedirMotivo(`Reabrir ${anio}`, 'Podrás corregirlo. El saldo inicial de los años siguientes se recalcula solo. Cuando termines, vuelve a cerrarlo.', 'Reabrir año', async (d) => { await api('POST', `/anios/reabrir?anio=${anio}`, d); cerrar(); await elegirAnio(anio); avisar(`Año ${anio} abierto`); }),
   'eliminar-anio': (anio) => { const c = abrir(`Eliminar ${anio}`, html`<form class="cuerpo" style="padding:0"><p>Se deshace el paso a ${anio}. Los años anteriores no cambian. Solo se puede mientras no tenga cuotas, movimientos ni actividades futuras.</p>${botones(`Eliminar ${anio}`)}</form>`); alEnviar($('form', c), async () => { await api('POST', `/anios/eliminar?anio=${anio}`); cerrar(); await elegirAnio(anio - 1); avisar(`Eliminaste el año ${anio}`); }); },
+  lote: (_, el) => lote(el.dataset.que, el.dataset.accion, el.dataset.ids ? el.dataset.ids.split(',').map(Number) : $$('[data-sel]:checked', el.closest('[data-lote]')).map((x) => Number(x.value))),
+  'eliminar-cuota': (id) => lote('cuotas', 'eliminar', [id]),
   filtros: (_, el) => { el.setAttribute('aria-expanded', el.getAttribute('aria-expanded') !== 'true'); },
   cerrar, salir: async () => { await api('POST', '/salir'); E.usuario = null; location.hash = ''; arrancar(); },
   'nuevo-ingreso': () => formMovimiento('ingreso'), 'nuevo-gasto': () => formMovimiento('gasto'),
@@ -670,6 +737,7 @@ const HACER = {
   respaldar: async () => { const r = await api('POST', '/respaldo'); avisar(r.error || r.extra_error ? 'El respaldo no se pudo completar' : 'Respaldo listo'); mostrar(); },
 };
 document.addEventListener('click', async (e) => {
+  if (e.target.closest('.sel')) return;
   const el = e.target.closest('[data-hacer]');
   if (!el || el.disabled) return;
   if (el.tagName === 'BUTTON') el.disabled = true;

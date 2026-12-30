@@ -1,5 +1,5 @@
 'use strict';
-const CACHE = 'tesoreria-movil-245d5133fe8b';
+const CACHE = 'tesoreria-movil-6f423d0828f6';
 const LISTA = ["./","app.js","app.webmanifest","estilo.css","icono-180.png","icono-192.png","icono-512.png","icono.svg","informes.js","motor.js","sql-wasm-browser.wasm"];
 self.addEventListener('install', (e) => e.waitUntil(caches.open(CACHE).then((c) => c.addAll(LISTA.map((u) => new Request(u, { cache: 'reload' }))))));
 self.addEventListener('activate', (e) => e.waitUntil(caches.keys().then((k) => Promise.all(k.filter((x) => x.startsWith('tesoreria-movil-') && x !== CACHE).map((x) => caches.delete(x)))).then(() => self.clients.claim())));
