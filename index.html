@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="es-CL">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self'; form-action 'self'; base-uri 'none'">
+<meta name="robots" content="noindex">
+<meta name="referrer" content="no-referrer">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Tesorería del curso</title>
+<link rel="icon" href="icono.svg">
+<link rel="manifest" href="app.webmanifest">
+<link rel="apple-touch-icon" href="icono-180.png">
+<meta name="theme-color" content="#14284b">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Tesorería">
+<link rel="stylesheet" href="estilo.css">
+</head>
+<body>
+<div id="app"></div>
+<dialog id="dialogo" aria-labelledby="dialogo-titulo"></dialog>
+<div id="aviso" role="status" aria-live="polite"></div>
+<div id="tip" role="tooltip" hidden></div>
+<noscript>Esta aplicación necesita JavaScript.</noscript>
+<script src="motor.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

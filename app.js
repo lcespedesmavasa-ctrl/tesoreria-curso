@@ -1,0 +1,612 @@
+'use strict';
+/* Interfaz de la tesorería. Todo texto se escapa con la plantilla html``. */
+const $ = (s, r = document) => r.querySelector(s);
+const $$ = (s, r = document) => [...r.querySelectorAll(s)];
+class Crudo { constructor(t) { this.t = t; } toString() { return this.t; } }
+const escapar = (v) => String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const armar = (v) => (v instanceof Crudo ? v.t : Array.isArray(v) ? v.map(armar).join('') : v === false || v == null ? '' : escapar(v));
+const html = (p, ...v) => new Crudo(p.reduce((s, x, i) => s + x + (i < v.length ? armar(v[i]) : ''), ''));
+
+const MESES = ['enero', 'febrero', 'marzo', 'abril', 'mayo', 'junio', 'julio', 'agosto', 'septiembre', 'octubre', 'noviembre', 'diciembre'];
+const pesos = (n) => (n < 0 ? '-$' : '$') + String(Math.abs(n)).replace(/\B(?=(\d{3})+(?!\d))/g, '.');
+const fecha = (iso) => (iso ? iso.split('-').reverse().join('-') : '');
+const mes = (m) => { const [a, n] = m.split('-'); return `${MESES[n - 1]} ${a}`; };
+const momento = (iso) => new Date(iso).toLocaleString('es-CL', { day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false });
+const porcentaje = (n, d) => (d ? (Math.round((n * 1000) / d) / 10).toLocaleString('es-CL') + '%' : 'sin datos');
+const plural = (n, uno, varios) => `${n} ${n === 1 ? uno : varios}`;
+const PERFILES = { tesorero: 'Tesorero: puede hacer todo', ayudante: 'Ayudante: solo registra movimientos', lectura: 'Lectura: solo consulta' };
+
+let E = {}; // estado general
+const soy = (...r) => r.includes(E.usuario?.rol);
+const esTesorero = () => soy('tesorero');
+
+// ---------- Comunicación ----------
+async function api(metodo, ruta, cuerpo, cabeceras = {}) {
+  let r;
+  const pedir = window.MOTOR?.fetch ?? fetch; // en la aplicación del celular responde el propio equipo
+  try {
+    const crudo = cuerpo instanceof Blob;
+    r = await pedir('/api' + ruta, {
+      method: metodo, headers: metodo === 'GET' ? {} : { 'X-Tesoreria': '1', 'Content-Type': crudo ? 'application/octet-stream' : 'application/json', ...cabeceras },
+      body: metodo === 'GET' ? undefined : crudo ? cuerpo : JSON.stringify(cuerpo ?? {}),
+    });
+  } catch { throw new Error(E?.local === false ? 'Sin conexión con el computador. Revisa que esté encendido y que Tailscale esté conectado en este celular.' : 'La aplicación no responde. Ábrela de nuevo desde su ícono.'); }
+  const d = await r.json().catch(() => ({}));
+  if (r.ok) return d;
+  if (r.status === 401 && E.usuario) { E.usuario = null; cerrar(); arrancar(); }
+  throw Object.assign(new Error(d.error ?? 'Ocurrió un problema inesperado.'), d);
+}
+const leer = (r) => api('GET', r);
+const fuente = (r) => new Crudo(`${window.MOTOR ? 'data-' : ''}src="${escapar(r)}"`);
+const cajaAviso = $('#aviso');
+let relojAviso;
+// El aviso va dentro del diálogo cuando hay uno abierto, para que no quede tapado.
+function avisar(t) { const a = cajaAviso; ($('dialog[open]') ?? document.body).append(a); a.textContent = t; a.classList.add('ver'); clearTimeout(relojAviso); relojAviso = setTimeout(() => a.classList.remove('ver'), 4500); }
+
+// ---------- Diálogos y formularios ----------
+const dialogo = $('#dialogo');
+function abrir(titulo, cuerpo, { ancho = false } = {}) {
+  dialogo.className = ancho ? 'ancho' : '';
+  dialogo.innerHTML = html`<div class="tope"><h2 id="dialogo-titulo">${titulo}</h2><button class="b chico" type="button" data-hacer="cerrar">Cerrar</button></div><div class="cuerpo">${cuerpo}</div>`;
+  if (!dialogo.open) dialogo.showModal();
+  dialogo.scrollTop = 0;
+  prepararMontos(dialogo);
+  return $('.cuerpo', dialogo);
+}
+function cerrar() { if (dialogo.open) dialogo.close(); document.body.append(cajaAviso, tip); }
+const numeroDe = (t) => { const s = String(t).split(',')[0].replace(/\D/g, ''); return s ? Number(s) : 0; };
+function prepararMontos(raiz) {
+  for (const i of $$('input.monto, input[data-monto]', raiz)) {
+    const f = () => { const n = numeroDe(i.value); i.value = i.value.trim() === '' ? '' : n.toLocaleString('es-CL', { useGrouping: 'always' }); };
+    i.inputMode = 'numeric'; i.autocomplete = 'off'; i.maxLength = 15; i.addEventListener('input', f); f();
+  }
+}
+const campo = (etiqueta, control, ayuda, clase = '') => html`<label class="campo ${clase}"><span>${etiqueta}</span>${control}${ayuda && html`<small>${ayuda}</small>`}</label>`;
+const opciones = (l, sel) => l.map(([v, t]) => html`<option value="${v}" ${String(v) === String(sel ?? '') ? new Crudo('selected') : ''}>${t}</option>`);
+const marcado = (v) => (v ? new Crudo('checked') : '');
+const botones = (texto) => html`<p class="error" role="alert" hidden></p><div class="acciones"><button class="b" type="button" data-hacer="cerrar">Cancelar</button><button class="b p">${texto}</button></div>`;
+function alEnviar(form, fn) {
+  form.addEventListener('submit', async (ev) => {
+    ev.preventDefault();
+    const b = $('button.p', form), err = $('.error', form);
+    b.disabled = true; err.hidden = true;
+    try { await fn(Object.fromEntries(new FormData(form)), form); } catch (e) { err.textContent = e.message; err.hidden = false; err.scrollIntoView({ block: 'nearest' }); form.dispatchEvent(new CustomEvent('rechazo', { detail: e })); } finally { b.disabled = false; }
+  });
+}
+function pedirMotivo(titulo, explicacion, boton, fn) {
+  const c = abrir(titulo, html`<form class="cuerpo" style="padding:0"><p>${explicacion}</p>${campo('Motivo', html`<input name="motivo" required maxlength="300">`)}<div data-negativo></div>${botones(boton)}</form>`);
+  permitirNegativo($('form', c));
+  alEnviar($('form', c), fn);
+}
+// Muestra la autorización de saldo negativo cuando el servidor la pide.
+function permitirNegativo(form) {
+  // Si cambia el monto o la fecha, la autorización anterior deja de tener sentido.
+  form.addEventListener('input', (e) => { if (['monto', 'fecha'].includes(e.target.name)) $('[data-negativo]', form).innerHTML = ''; });
+  form.addEventListener('rechazo', ({ detail: e }) => {
+    const z = $('[data-negativo]', form);
+    if (!e.saldo_negativo || !e.puede_autorizar || z.innerHTML) return;
+    z.innerHTML = html`<div class="archivos" style="display:grid;gap:.8rem"><label class="marca"><input type="checkbox" name="autorizar_negativo" value="1" required>Autorizo que el fondo quede con saldo negativo</label>${campo('Motivo de la autorización', html`<input name="negativo_motivo" required maxlength="300">`, 'Aparecerá en la rendición a los apoderados.')}</div>`;
+  });
+}
+const conNegativo = (d) => ({ autorizar_negativo: d.autorizar_negativo === '1', negativo_motivo: d.negativo_motivo });
+
+// ---------- Gráficos ----------
+function graficoMeses(datos) {
+  if (!datos.length) return html`<p class="vacio">El gráfico aparecerá cuando registres movimientos.</p>`;
+  const W = 640, H = 230, x0 = 74, base = 196, alto = 176, max = Math.max(1, ...datos.flatMap((m) => [m.ingresos, m.gastos]));
+  const w = (W - x0) / datos.length, b = Math.min(22, w / 2 - 4);
+  const barra = (v, x, c) => { if (!v) return ''; const h = Math.max(2, (alto * v) / max), r = Math.min(4, h); return html`<path d="M${x},${base}V${base - h + r}Q${x},${base - h} ${x + r},${base - h}H${x + b - r}Q${x + b},${base - h} ${x + b},${base - h + r}V${base}Z" fill="${c}"/>`; };
+  return html`<div class="leyenda"><span><i style="background:var(--ingreso)"></i>Ingresos</span><span><i style="background:var(--gasto)"></i>Gastos</span></div>
+    <svg class="graf" viewBox="0 0 ${W} ${H}" role="group" aria-label="Ingresos y gastos por mes">
+    ${[0, 0.5, 1].map((p) => html`<line x1="${x0}" x2="${W}" y1="${base - alto * p}" y2="${base - alto * p}" stroke="#d5dbe5"/><text x="${x0 - 8}" y="${base - alto * p + 4}" text-anchor="end">${pesos(Math.round(max * p))}</text>`)}
+    ${datos.map((m, i) => { const cx = x0 + w * (i + 0.5); return html`${barra(m.ingresos, cx - b - 1, 'var(--ingreso)')}${barra(m.gastos, cx + 1, 'var(--gasto)')}<text x="${cx}" y="${base + 20}" text-anchor="middle">${MESES[m.mes.slice(5) - 1].slice(0, 3)}</text>
+      <rect class="zona" tabindex="0" role="img" x="${x0 + w * i}" y="8" width="${w}" height="${base}" data-tip="${mes(m.mes)}\nIngresos: ${pesos(m.ingresos)}\nGastos: ${pesos(m.gastos)}" aria-label="${mes(m.mes)}: ingresos ${pesos(m.ingresos)}, gastos ${pesos(m.gastos)}"/>`; })}</svg>
+    <details><summary>Ver como tabla</summary><table><thead><tr><th>Mes</th><th class="der">Ingresos</th><th class="der">Gastos</th></tr></thead><tbody>${datos.map((m) => html`<tr><td>${mes(m.mes)}</td><td class="der num">${pesos(m.ingresos)}</td><td class="der num">${pesos(m.gastos)}</td></tr>`)}</tbody></table></details>`;
+}
+function barrasCategoria(l, color, vacio) {
+  if (!l.length) return html`<p class="vacio">${vacio}</p>`;
+  const max = Math.max(...l.map((c) => c.monto)), total = l.reduce((s, c) => s + c.monto, 0);
+  return html`<div class="barras">${l.map((c) => html`<div data-tip="${c.categoria}\n${plural(c.cantidad, 'movimiento', 'movimientos')}, ${porcentaje(c.monto, total)} del total"><div class="nom"><span>${c.categoria}</span><span class="num">${pesos(c.monto)}</span></div><div class="riel"><span style="width:${(c.monto * 100) / max}%;background:${color}"></span></div></div>`)}</div>`;
+}
+const tip = $('#tip');
+function mostrarTip(el, x, y) { (dialogo.open ? dialogo : document.body).append(tip); tip.textContent = el.dataset.tip; tip.hidden = false; const r = tip.getBoundingClientRect(); tip.style.left = Math.min(innerWidth - r.width - 8, Math.max(8, x + 12)) + 'px'; tip.style.top = Math.max(8, y - r.height - 12) + 'px'; }
+document.addEventListener('pointermove', (e) => { const el = e.target.closest?.('[data-tip]'); if (el) mostrarTip(el, e.clientX, e.clientY); else tip.hidden = true; });
+document.addEventListener('focusin', (e) => { if (e.target.dataset?.tip) { const r = e.target.getBoundingClientRect(); mostrarTip(e.target, r.left, r.top + 40); } });
+document.addEventListener('focusout', () => { tip.hidden = true; });
+
+// ---------- Marco ----------
+const VISTAS = { inicio: ['Inicio', vInicio], movimientos: ['Movimientos', vMovimientos], cuotas: ['Alumnos y cuotas', vCuotas], rendicion: ['Rendición', vRendicion], proyecciones: ['Proyecciones', vProyecciones], historial: ['Historial', vHistorial], respaldos: ['Respaldos', vRespaldos], celular: ['Usar en el celular', vCelular], ajustes: ['Ajustes', vAjustes] };
+let turno = 0;
+async function mostrar() {
+  if (!E.usuario) return;
+  const [v, sub = ''] = location.hash.slice(1).split('/');
+  const visibles = Object.entries(VISTAS).filter(([k]) => (esTesorero() || !['ajustes', 'respaldos', 'celular'].includes(k)) && (k !== 'celular' || (E.local && !E.movil)));
+  const clave = visibles.some(([k]) => k === v) ? v : 'inicio';
+  $('#app').innerHTML = html`<div class="marco"><div class="lado">
+    <div class="curso">${E.config.curso}<small>${E.config.colegio}, ${E.config.anio}</small></div>
+    <nav aria-label="Secciones">${visibles.map(([k, [t]]) => html`<a href="#${k}" ${k === clave ? new Crudo('aria-current="page"') : ''}>${t}</a>`)}</nav>
+    <div class="pie"><div>${E.usuario.nombre}</div><button type="button" data-hacer="salir">Salir</button></div></div><div class="zona-main">${E.demo && html`<div class="demo">Estás probando con datos de ejemplo. Nada de esto afecta la tesorería real.</div>`}<main></main></div></div>`;
+  const yo = ++turno, main = $('main');
+  document.title = `${VISTAS[clave][0]} | Tesorería ${E.config.curso}`;
+  try { const c = await VISTAS[clave][1](sub, main); if (yo === turno && c) { main.innerHTML = c; prepararMontos(main); } } catch (e) { if (yo === turno && E.usuario) main.innerHTML = html`<p class="error">${e.message}</p>`; }
+}
+const cabecera = (t, ...acciones) => html`<div class="cab"><h1>${t}</h1><div class="fila">${acciones}</div></div>`;
+const boton = (accion, texto, clase = '', id = '') => html`<button type="button" class="b ${clase}" data-hacer="${accion}" data-id="${id}">${texto}</button>`;
+const registrar = () => soy('tesorero', 'ayudante') && html`${boton('nuevo-ingreso', 'Registrar ingreso', 'p')}${boton('nuevo-gasto', 'Registrar gasto', 'p')}`;
+
+// ---------- Inicio ----------
+async function vInicio() {
+  const r = await leer('/resumen');
+  const avisos = [];
+  if (r.sin_respaldo) avisos.push(html`<li><span>${plural(r.sin_respaldo, 'gasto no tiene', 'gastos no tienen')} comprobante adjunto.</span><a href="#movimientos/sin-comprobante">Ver cuáles</a></li>`);
+  if (r.cuotas.vencido) avisos.push(html`<li><span>${plural(r.cuotas.con_deuda, 'alumno tiene', 'alumnos tienen')} cuotas vencidas por ${pesos(r.cuotas.vencido)}.</span><a href="#cuotas">Ver estado de cuotas</a></li>`);
+  if (E.movil) { if (esTesorero() && r.respaldo.pendientes) avisos.push(html`<li><span>${plural(r.respaldo.pendientes, 'cambio está solo', 'cambios están solo')} en este celular.</span><a href="/api/respaldo.zip" download>Hacer backup</a></li>`); }
+  else if (r.respaldo.error || r.respaldo.extra_error) avisos.push(html`<li><span>El último respaldo no se pudo completar.</span>${esTesorero() && html`<a href="#respaldos">Revisar respaldo</a>`}</li>`);
+  else if (esTesorero() && !r.respaldo.extra && !E.demo) avisos.push(html`<li><span>Los respaldos están solo en este computador. Agrega una segunda carpeta, como un pendrive o Google Drive.</span><a href="#respaldos">Elegir carpeta</a></li>`);
+  if (esTesorero() && !r.cuotas.alumnos) avisos.unshift(html`<li><span>Para cobrar cuotas, primero agrega la lista de alumnos.</span><a href="#cuotas/personas">Agregar alumnos</a></li>`);
+  return html`${cabecera('Fondo del curso', registrar(), esTesorero() && html`<a class="b" href="/api/respaldo.zip" download>Hacer backup</a>`)}
+    <section class="hoja" aria-label="Saldo"><div>Saldo disponible hoy</div><div class="saldo ${r.saldo < 0 ? 'neg' : ''}">${pesos(r.saldo)}</div>
+      <dl class="cuenta"><div><dt>Ingresos ${r.anio}</dt><dd class="num">${pesos(r.total_ingresos)}</dd></div><div><dt>Gastos ${r.anio}</dt><dd class="num">${pesos(r.total_gastos)}</dd></div><div><dt>Cuotas por cobrar</dt><dd class="num">${pesos(r.cuotas.pendiente)}</dd></div></dl></section>
+    ${avisos.length ? html`<ul class="pendientes">${avisos}</ul>` : ''}
+    <div class="dos"><section class="bloque"><h2>Ingresos y gastos de ${r.anio}</h2>${graficoMeses(r.meses)}</section>
+      <section class="bloque"><h2>En qué se ha gastado</h2>${barrasCategoria(r.gastos, 'var(--gasto)', 'Aún no hay gastos este año.')}</section></div>
+    <section class="bloque"><div class="fila entre"><h2>Últimos movimientos</h2><a href="#movimientos">Ver todos</a></div>${tablaMov(r.ultimos)}</section>`;
+}
+// Celda de comprobantes: abre las boletas directo desde la lista.
+function celdaComprobante(m) {
+  if (m.estado === 'anulado') return html`<span class="ficha mal">Anulado</span>`;
+  if (m.comprobantes) return html`<button type="button" class="b chico" data-hacer="ver-boletas" data-id="${m.id}">${m.comprobantes === 1 ? 'Ver comprobante' : `Ver ${m.comprobantes} comprobantes`}</button>`;
+  if (m.tipo !== 'gasto') return '';
+  return soy('tesorero', 'ayudante') ? html`<button type="button" class="b chico falta" data-hacer="ver-movimiento" data-id="${m.id}">Falta, adjuntar</button>` : html`<span class="ficha ojo">Falta</span>`;
+}
+function tablaMov(l, vacio = 'Todavía no hay movimientos. Registra el primer ingreso para comenzar.') {
+  if (!l.length) return html`<p class="vacio">${vacio}</p>`;
+  return html`<div class="rueda"><table class="movs"><thead><tr><th class="c-num">N°</th><th class="c-fecha">Fecha</th><th class="c-det">Detalle</th><th class="c-comp">Comprobante</th><th class="c-ing der">Ingreso</th><th class="c-gas der">Gasto</th><th class="c-sal der">Saldo</th></tr></thead><tbody>
+    ${l.map((m) => html`<tr class="clic ${m.estado === 'anulado' ? 'anulado' : ''}" data-hacer="ver-movimiento" data-id="${m.id}"><td class="num c-num">${m.id}</td><td class="num c-fecha">${fecha(m.fecha)}</td>
+      <td class="c-det"><button type="button" class="enlace" data-hacer="ver-movimiento" data-id="${m.id}">${m.descripcion}${m.es_cuota ? ` de ${m.persona}` : ''}</button><div class="suave">${m.categoria}. ${m.contraparte}${!m.es_cuota && m.alcance !== 'curso' ? `. Para ${m.persona ?? m.grupo}` : ''}</div></td>
+      <td class="c-comp">${celdaComprobante(m)}</td>
+      <td class="der num c-ing">${m.tipo === 'ingreso' && pesos(m.monto)}</td><td class="der num c-gas">${m.tipo === 'gasto' && pesos(m.monto)}</td><td class="der num c-sal">${m.saldo === null || m.saldo === undefined ? '' : pesos(m.saldo)}</td></tr>`)}</tbody></table></div>`;
+}
+
+// ---------- Movimientos ----------
+let F = {};
+async function vMovimientos(sub, main) {
+  const cats = await leer('/categorias');
+  if (sub === 'sin-comprobante') F = { sin: true, tipo: 'gasto' };
+  main.innerHTML = html`${cabecera('Movimientos', registrar())}
+    <form class="bloque filtros" id="filtros" style="margin-top:0">${campo('Desde', html`<input type="date" name="desde" value="${F.desde}">`)}${campo('Hasta', html`<input type="date" name="hasta" value="${F.hasta}">`)}
+      ${campo('Tipo', html`<select name="tipo">${opciones([['', 'Todos'], ['ingreso', 'Ingresos'], ['gasto', 'Gastos']], F.tipo)}</select>`)}
+      ${campo('Categoría', html`<select name="categoria">${opciones([['', 'Todas'], ...cats.map((c) => [c.id, `${c.nombre} (${c.tipo})`])], F.categoria)}</select>`)}
+      ${campo('Buscar', html`<input type="search" name="q" value="${F.q}" placeholder="Nombre, detalle o monto">`)}
+      <label class="marca"><input type="checkbox" name="sin" value="1" ${marcado(F.sin)}>Sin comprobante</label><label class="marca"><input type="checkbox" name="anulados" value="1" ${marcado(F.anulados)}>Mostrar anulados</label></form>
+    <section class="bloque" id="resultado"></section>`;
+  let n = 0;
+  const cargar = async () => {
+    const yo = ++n;
+    F = Object.fromEntries([...new FormData($('#filtros'))].filter(([, v]) => v));
+    const z = $('#resultado');
+    try {
+      const { sin, ...f } = F;
+      const c = await leer('/movimientos?' + new URLSearchParams(f));
+      if (yo !== n || !z.isConnected) return;
+      const l = c.filas.filter((m) => !sin || (!m.comprobantes && m.estado === 'vigente'));
+      const s = (t) => l.filter((m) => m.tipo === t && m.estado === 'vigente').reduce((x, m) => x + m.monto, 0);
+      z.innerHTML = html`<p class="suave">${plural(l.length, 'movimiento', 'movimientos')}. Ingresos: ${pesos(s('ingreso'))}. Gastos: ${pesos(s('gasto'))}. Los más recientes van primero.</p>${tablaMov(l.reverse(), 'Ningún movimiento coincide con estos filtros.')}`;
+    } catch (e) { z.innerHTML = html`<p class="error">${e.message}</p>`; }
+  };
+  $('#filtros').addEventListener('input', () => { clearTimeout(cargar.t); cargar.t = setTimeout(cargar, 200); });
+  $('#filtros').addEventListener('submit', (e) => { e.preventDefault(); cargar(); });
+  await cargar();
+  if (['gasto', 'ingreso'].includes(sub) && soy('tesorero', 'ayudante')) { history.replaceState(null, '', '#movimientos'); await formMovimiento(sub); }
+}
+
+async function formMovimiento(tipo, previo = null, inicial = {}) {
+  const [cats, personas, grupos, est] = await Promise.all([leer('/categorias'), leer('/personas'), leer('/grupos'), leer('/alumnos')]);
+  const m = previo ?? { fecha: E.hoy, forma_pago: 'Transferencia', alcance: 'curso', ...inicial };
+  const propias = cats.filter((c) => c.tipo === tipo && (c.activa || c.nombre === m.categoria));
+  const cuota = propias.find((c) => c.es_cuota)?.nombre;
+  const alumnos = personas.filter((p) => p.tipo === 'alumno' && (p.activo || p.id === m.persona_id));
+  const otros = personas.filter((p) => p.activo || p.id === m.persona_id);
+  const tipos = { alumno: 'Alumnos', apoderado: 'Apoderados', profesor: 'Profesores' };
+  const c = abrir(previo ? `Corregir movimiento N° ${previo.id}` : tipo === 'ingreso' ? 'Registrar ingreso' : 'Registrar gasto', html`<form class="cuerpo" style="padding:0"><div class="rejilla">
+    ${campo('Monto en pesos', html`<input class="monto" name="monto" value="${m.monto}" required placeholder="0">`)}${campo('Fecha', html`<input type="date" name="fecha" value="${m.fecha}" max="${E.hoy}" required>`)}
+    ${campo('Categoría', html`<select name="categoria" required>${opciones([['', 'Elige una categoría'], ...propias.map((x) => [x.nombre, x.nombre]), ['*', 'Otra (escribir)']], m.categoria)}</select>`)}
+    ${campo('Forma de pago', html`<select name="forma_pago">${opciones(E.formas_pago.map((x) => [x, x]), m.forma_pago)}</select>`)}
+    <div data-si="otra" class="todo">${campo('Nombre de la nueva categoría', html`<input name="categoria_nueva" maxlength="60">`)}</div>
+    <div data-si="cuota" class="todo rejilla">${campo('Alumno', html`<select name="alumno_id">${opciones([['', 'Elige un alumno'], ...alumnos.map((x) => [x.id, x.nombre])], m.persona_id)}</select>`)}
+      ${campo('Apoderado que paga', html`<select name="apoderado_id"></select>`)}<div class="todo suave" data-deuda></div></div>
+    ${campo('Descripción', html`<input name="descripcion" value="${m.descripcion}" maxlength="300" placeholder="${tipo === 'gasto' ? 'Por ejemplo: torta para la convivencia' : 'Por ejemplo: rifa de mayo'}">`, '', 'todo')}
+    <div data-si="normal" class="todo rejilla">${campo(tipo === 'gasto' ? 'Proveedor o beneficiario' : 'Origen', html`<input name="contraparte" value="${m.es_cuota ? '' : m.contraparte}" maxlength="120" placeholder="${tipo === 'gasto' ? 'A quién se le pagó' : 'De dónde viene el dinero'}">`)}
+      ${campo('Corresponde a', html`<select name="alcance">${opciones([['curso', 'Todo el curso'], ['grupo', 'Un grupo'], ['persona', 'Una persona']], m.es_cuota ? 'curso' : m.alcance)}</select>`)}
+      <div data-si="persona" class="todo">${campo('Persona', html`<select name="persona_id"><option value="">Elige una persona</option>${Object.entries(tipos).map(([k, t]) => html`<optgroup label="${t}">${opciones(otros.filter((p) => p.tipo === k).map((p) => [p.id, p.nombre]), m.persona_id)}</optgroup>`)}</select>`)}</div>
+      <div data-si="grupo" class="todo">${campo('Grupo', html`<select name="grupo_id">${opciones([['', 'Elige un grupo'], ...grupos.filter((g) => g.activo || g.id === m.grupo_id).map((g) => [g.id, g.nombre])], m.grupo_id)}</select>`, grupos.length ? '' : 'Los grupos se crean en Alumnos y cuotas, pestaña Personas y grupos.')}</div></div>
+    ${previo ? campo('Motivo de la corrección', html`<input name="motivo" required maxlength="300">`, 'El valor anterior y el motivo quedan en el historial.', 'todo')
+      : html`<div class="todo archivos">${selector('Comprobantes', 'Boletas, vouchers, pasajes u otros. Quedarán vinculados a este movimiento. Puedes agregarlos después.')}</div>`}
+    </div><div data-negativo></div>${botones(previo ? 'Guardar corrección' : tipo === 'ingreso' ? 'Guardar ingreso' : 'Guardar gasto')}</form>`);
+  const f = $('form', c), x = f.elements;
+  const pendientes = previo ? [] : prepararSelector(f);
+  permitirNegativo(f);
+  const refrescar = () => {
+    const esCuota = x.categoria.value && x.categoria.value === cuota;
+    const ver = { otra: x.categoria.value === '*', cuota: esCuota, normal: !esCuota, persona: x.alcance.value === 'persona', grupo: x.alcance.value === 'grupo' };
+    $$('[data-si]', f).forEach((n) => { n.hidden = !ver[n.dataset.si]; });
+    x.descripcion.placeholder = esCuota ? 'Opcional' : tipo === 'gasto' ? 'Por ejemplo: torta para la convivencia' : 'Por ejemplo: rifa de mayo';
+    x.descripcion.required = !esCuota; x.contraparte.required = !esCuota; x.alumno_id.required = !!esCuota; x.categoria_nueva.required = ver.otra;
+    const al = alumnos.find((a) => a.id === Number(x.alumno_id.value));
+    const antes = x.apoderado_id.value || m.apoderado_id;
+    const aps = al ? personas.filter((p) => al.apoderados.includes(p.id) || (p.id === m.apoderado_id && al.id === m.persona_id)) : [];
+    x.apoderado_id.innerHTML = html`${opciones(aps.length ? aps.map((p) => [p.id, p.nombre]) : [['', al ? 'Este alumno no tiene apoderado' : 'Elige primero al alumno']], antes)}`;
+    const e = al && est.alumnos.find((a) => a.id === al.id);
+    $('[data-deuda]', f).textContent = !al ? '' : !aps.length ? 'Agrega su apoderado en Alumnos y cuotas para poder registrar el pago.' : !e?.pendiente ? 'No tiene cuotas pendientes. El pago quedará a su favor.' : `Debe ${pesos(e.pendiente)}${e.vencido ? `, de los cuales ${pesos(e.vencido)} están vencidos` : ''}. El pago cubre primero la cuota más antigua.`;
+  };
+  f.addEventListener('change', refrescar); refrescar();
+  if (!previo) x.monto.focus();
+  let creado = 0;
+  alEnviar(f, async (d) => {
+    const esCuota = d.categoria === cuota;
+    const datos = { tipo, fecha: d.fecha, monto: numeroDe(d.monto), categoria: d.categoria === '*' ? d.categoria_nueva : d.categoria, forma_pago: d.forma_pago, descripcion: d.descripcion, contraparte: d.contraparte, alcance: d.alcance,
+      persona_id: Number(esCuota ? d.alumno_id : d.persona_id) || null, grupo_id: Number(d.grupo_id) || null, apoderado_id: Number(d.apoderado_id) || null, ...conNegativo(d) };
+    if (previo) { await api('PUT', '/movimientos/' + previo.id, { ...datos, motivo: d.motivo, version: previo.version }); avisar('Corrección guardada'); await mostrar(); return verMovimiento(previo.id); }
+    creado = (await api('POST', '/movimientos', datos)).id;
+    const fallas = await subir(creado, pendientes);
+    await mostrar();
+    if (fallas.length) { await verMovimiento(creado); avisar('El movimiento se guardó, pero faltan archivos: ' + fallas.join(' ')); } else { cerrar(); avisar(tipo === 'ingreso' ? 'Ingreso guardado' : 'Gasto guardado'); }
+  });
+}
+// Selector de comprobantes. En celulares ofrece además la cámara.
+const selector = (titulo, ayuda) => html`<div class="campo selector"><span>${titulo}</span><div class="fila"><label class="b chico camara">Tomar foto<input type="file" accept="image/*" capture="environment" data-archivo></label><label class="b chico">Elegir archivos<input type="file" multiple accept=".pdf,.jpg,.jpeg,.png,.webp,.gif,.heic,.doc,.docx,.xls,.xlsx,.xml,.txt,image/*" data-archivo></label></div><small>${ayuda}</small><ul class="lista minis"></ul></div>`;
+function prepararSelector(raiz) {
+  const lista = [], ul = $('.minis', raiz);
+  const pintar = () => {
+    $$('img', ul).forEach((i) => URL.revokeObjectURL(i.src));
+    ul.innerHTML = html`${lista.map((a, i) => html`<li class="fila entre"><span class="fila">${a.type.startsWith('image/') && html`<img alt="" src="${URL.createObjectURL(a)}">`}<span>${a.name}</span></span><button type="button" class="enlace" data-quitar="${i}">Quitar</button></li>`)}`;
+  };
+  raiz.addEventListener('change', (e) => { if (!e.target.matches('[data-archivo]')) return; lista.push(...e.target.files); e.target.value = ''; pintar(); });
+  ul.addEventListener('click', (e) => { const b = e.target.closest('[data-quitar]'); if (b) { lista.splice(Number(b.dataset.quitar), 1); pintar(); } });
+  return lista;
+}
+// Las fotos grandes se reducen antes de subir: se leen igual y ocupan mucho menos.
+async function aligerar(a) {
+  if (!/^image\/(jpeg|png|webp|heic|heif)$/.test(a.type) || a.size < 1_500_000) return a;
+  try {
+    const m = await createImageBitmap(a), k = Math.min(1, 2200 / Math.max(m.width, m.height)), c = document.createElement('canvas');
+    c.width = Math.round(m.width * k); c.height = Math.round(m.height * k);
+    c.getContext('2d').drawImage(m, 0, 0, c.width, c.height);
+    const b = await new Promise((r) => c.toBlob(r, 'image/jpeg', 0.85));
+    return b && b.size < a.size ? new File([b], a.name.replace(/\.[^.]*$/, '') + '.jpg', { type: 'image/jpeg' }) : a;
+  } catch { return a; }
+}
+async function verBoletas(id) {
+  const m = await leer('/movimientos/' + id), l = m.archivos.filter((a) => !a.retirado);
+  const c = abrir(`Comprobantes del ${m.tipo} N° ${m.id}`, html`<p>${m.descripcion}, ${pesos(m.monto)}, ${fecha(m.fecha)}</p>
+    ${l.map((a) => html`<figure class="boleta">${a.mime.startsWith('image/') ? html`<img ${fuente(`/api/comprobantes/${a.id}`)} alt="${a.nombre}">` : a.mime === 'application/pdf' && !E.movil ? html`<iframe src="/api/comprobantes/${a.id}" title="${a.nombre}"></iframe>` : html`<p class="suave">${E.movil ? 'Toca Descargar para abrirlo o enviarlo.' : 'Este tipo de archivo se abre al descargarlo.'}</p>`}
+      <figcaption class="fila entre"><span>${a.nombre}</span><span class="fila">${!E.movil && /^(image|application\/pdf)/.test(a.mime) && html`<a href="/api/comprobantes/${a.id}" target="_blank" rel="noopener">Abrir aparte</a>`}<a href="/api/comprobantes/${a.id}?descargar=1" download>Descargar</a></span></figcaption></figure>`)}
+    <div class="acciones">${boton('ver-movimiento', 'Ver el movimiento', '', m.id)}</div>`, { ancho: true });
+  $$('.boleta img', c).forEach((i) => i.addEventListener('error', () => { i.replaceWith(Object.assign(document.createElement('p'), { className: 'suave', textContent: 'Este navegador no puede mostrar la foto. Descárgala para verla.' })); }));
+}
+async function subir(id, archivos) {
+  const fallas = [];
+  for (const original of archivos) {
+    const a = await aligerar(original);
+    try { if (a.size > 20 * 1024 * 1024) throw new Error('supera los 20 MB.'); await api('POST', `/movimientos/${id}/comprobantes`, a, { 'X-Nombre': encodeURIComponent(a.name) }); } catch (e) { fallas.push(`${a.name}: ${e.message}`); }
+  }
+  return fallas;
+}
+const CAMPOS = { fecha: 'Fecha', monto: 'Monto', categoria: 'Categoría', forma_pago: 'Forma de pago', descripcion: 'Descripción', contraparte: 'Origen o proveedor', alcance: 'Corresponde a', persona: 'Persona', grupo: 'Grupo', apoderado: 'Apoderado', nombre: 'Nombre', telefono: 'Teléfono', correo: 'Correo', activo: 'Activo', activa: 'Activa', vencimiento: 'Vencimiento', estado: 'Estado', apoderados: 'Apoderados', rol: 'Perfil', curso: 'Curso', colegio: 'Colegio', anio: 'Año', respaldo_extra: 'Segunda carpeta de respaldo', cuotas_futuras_eximidas: 'Cuotas futuras eximidas', tipo: 'Tipo', alumno: 'Alumno', cuota: 'Cuota', alumnos: 'Alumnos', retirado: 'Retirado' };
+const valor = (k, v) => (v === null || v === undefined || v === '' ? 'vacío' : k === 'monto' ? pesos(v) : ['fecha', 'vencimiento'].includes(k) ? fecha(v) : ['activo', 'activa', 'retirado'].includes(k) ? (v ? 'sí' : 'no') : Array.isArray(v) ? v.join(', ') || 'ninguno' : v);
+function cambios(h) {
+  const a = h.antes ?? {}, d = h.despues ?? {};
+  const k = Object.keys(CAMPOS).filter((c) => c in d && JSON.stringify(a[c]) !== JSON.stringify(d[c]) && (h.antes || !['', null].includes(d[c])));
+  return k.map((c) => `${CAMPOS[c]}: ${h.antes && c in a ? `${valor(c, a[c])} cambió a ${valor(c, d[c])}` : valor(c, d[c])}`).join('. ');
+}
+const HECHO = { crear: 'Creó', corregir: 'Corrigió', anular: 'Anuló', adjuntar: 'Adjuntó', retirar: 'Retiró', ajustar: 'Ajustó', configurar: 'Configuró', descargar: 'Descargó', recuperar: 'Recuperó', 'corregir y cambiar clave': 'Cambió la clave de' };
+
+async function verMovimiento(id) {
+  const m = await leer('/movimientos/' + id), vig = m.estado === 'vigente';
+  abrir(`${m.tipo === 'ingreso' ? 'Ingreso' : 'Gasto'} N° ${m.id}`, html`<div class="fila entre"><div class="num" style="font-size:2.2rem;color:var(--marino)">${pesos(m.monto)}</div>${!vig && html`<span class="ficha mal">Anulado</span>`}</div>
+    <dl class="datos"><dt>Fecha</dt><dd>${fecha(m.fecha)}</dd><dt>Categoría</dt><dd>${m.categoria}</dd><dt>Descripción</dt><dd>${m.descripcion}</dd><dt>${m.tipo === 'ingreso' ? 'Origen' : 'Proveedor o beneficiario'}</dt><dd>${m.contraparte}</dd>
+      <dt>Corresponde a</dt><dd>${m.alcance === 'curso' ? 'Todo el curso' : m.persona ?? m.grupo}</dd><dt>Forma de pago</dt><dd>${m.forma_pago}</dd><dt>Registrado por</dt><dd>${m.creado_por_nombre}, ${momento(m.creado_en)}</dd>
+      ${!vig && html`<dt>Anulado por</dt><dd>${m.anulado_por_nombre}, ${momento(m.anulado_en)}. ${m.anulado_motivo}</dd>`}${m.negativo_autorizado ? html`<dt>Saldo negativo</dt><dd>Autorizado. ${m.negativo_motivo}</dd>` : ''}</dl>
+    <section><h3>Comprobantes</h3>${m.archivos.length ? html`<ul class="lista">${m.archivos.map((a) => html`<li class="fila entre"><span>${a.nombre} <span class="suave">${Math.ceil(a.tamano / 1024).toLocaleString('es-CL')} KB, ${a.subido_por}</span>${a.retirado ? html` <span class="ficha">Retirado: ${a.retirado_motivo}</span>` : ''}</span>
+        <span class="fila">${E.movil ? a.mime.startsWith('image/') && html`<button type="button" class="enlace" data-hacer="ver-boletas" data-id="${m.id}">Ver</button>` : /^(image|application\/pdf)/.test(a.mime) && html`<a href="/api/comprobantes/${a.id}" target="_blank" rel="noopener">Ver</a>`}<a href="/api/comprobantes/${a.id}?descargar=1" download>Descargar</a>${!a.retirado && esTesorero() && html`<button type="button" class="enlace" data-hacer="retirar" data-id="${a.id}" data-mov="${m.id}">Retirar</button>`}</span></li>`)}</ul>` : html`<p class="suave">No tiene comprobantes adjuntos.</p>`}
+      ${vig && soy('tesorero', 'ayudante') && html`<div class="archivos" style="margin-top:.8rem">${selector('Agregar comprobantes', 'Se guardan apenas los eliges.')}</div>`}<p class="error" id="error-archivos" role="alert" hidden></p></section>
+    <section><h3>Historial de este movimiento</h3><ul class="lista">${m.historial.map((h) => html`<li><strong>${HECHO[h.accion]}</strong> ${h.usuario}, ${momento(h.fecha_hora)}${h.motivo && html`<div>Motivo: ${h.motivo}</div>`}${h.accion === 'corregir' && html`<div class="suave">${cambios(h)}</div>`}</li>`)}</ul></section>
+    ${vig && esTesorero() && html`<div class="acciones">${boton('anular', 'Anular', 'peligro', m.id)}${boton('corregir', 'Corregir', '', m.id)}</div>`}`);
+  $('.selector', dialogo)?.addEventListener('change', async (e) => {
+    const lista = [...e.target.files], n = lista.length;
+    if (!n) return;
+    $$('input', e.currentTarget).forEach((i) => { i.disabled = true; });
+    const fallas = await subir(m.id, lista);
+    await verMovimiento(m.id);
+    if (fallas.length) { const z = $('#error-archivos'); z.textContent = fallas.join(' '); z.hidden = false; } else avisar(plural(n, 'comprobante agregado', 'comprobantes agregados'));
+    mostrar();
+  });
+}
+
+// ---------- Alumnos y cuotas ----------
+const SIGNO = { pagada: '✓', parcial: '½', vencida: '!', 'por vencer': '·', exenta: '–' };
+const ESTILO = { pagada: 'bien', parcial: 'ojo', vencida: 'mal' };
+async function vCuotas(sub) {
+  const pest = html`<div class="pestanas">${[['', 'Estado por alumno'], ['definidas', 'Cuotas definidas'], ['personas', 'Personas y grupos']].map(([k, t]) => html`<a href="#cuotas${k && '/' + k}" ${k === sub ? new Crudo('aria-current="page"') : ''}>${t}</a>`)}</div>`;
+  if (sub === 'definidas') return vDefinidas(pest);
+  if (sub === 'personas') return vPersonas(pest);
+  const e = await leer('/alumnos');
+  return html`${cabecera('Alumnos y cuotas', soy('tesorero', 'ayudante') && boton('pago', 'Registrar pago de cuota', 'p'))}${pest}<section class="bloque" style="margin-top:0;border-top:0">
+    ${e.alumnos.length ? html`<p>Se ha cobrado ${pesos(e.pagado - e.a_favor)} de ${pesos(e.total)}. Faltan ${pesos(e.pendiente)}, de los cuales ${pesos(e.vencido)} están vencidos.</p>
+    <div class="leyenda">${Object.entries(SIGNO).map(([k, s]) => html`<span><span class="cel ${k.replace(' ', '-')}">${s}</span>${k[0].toUpperCase() + k.slice(1)}</span>`)}</div>
+    <div class="rueda"><table><thead><tr><th>Alumno</th><th>Cuotas</th><th class="der">Pagado</th><th class="der">Pendiente</th><th class="der">Vencido</th></tr></thead><tbody>${e.alumnos.map((a) => html`<tr class="clic" data-hacer="ver-alumno" data-id="${a.id}"><td><button type="button" class="enlace" data-hacer="ver-alumno" data-id="${a.id}">${a.nombre}</button>${!a.activo && html` <span class="ficha">Retirado</span>`}</td>
+      <td>${a.cargos.map((c) => html`<span class="cel ${c.estado.replace(' ', '-')}" role="img" aria-label="${c.nombre}: ${c.estado}" data-tip="${c.nombre}\n${c.estado}, vence el ${fecha(c.vencimiento)}\nPagado ${pesos(c.cubierto)} de ${pesos(c.monto)}">${SIGNO[c.estado]}</span>`)}</td>
+      <td class="der num">${pesos(a.pagado)}${a.a_favor ? html`<div class="suave">${pesos(a.a_favor)} a favor</div>` : ''}</td><td class="der num">${pesos(a.pendiente)}</td><td class="der num">${pesos(a.vencido)}</td></tr>`)}</tbody>
+      <tfoot><tr><td>Total</td><td></td><td class="der num">${pesos(e.pagado)}</td><td class="der num">${pesos(e.pendiente)}</td><td class="der num">${pesos(e.vencido)}</td></tr></tfoot></table></div>`
+    : html`<div class="vacio"><p>Agrega primero la lista de alumnos y luego define las cuotas del año.</p>${esTesorero() && html`<a class="b p" href="#cuotas/personas">Agregar alumnos</a>`}</div>`}</section>`;
+}
+async function vDefinidas(pest) {
+  const l = await leer('/cuotas');
+  return html`${cabecera('Alumnos y cuotas', esTesorero() && boton('nueva-cuota', 'Definir cuotas', 'p'))}${pest}<section class="bloque" style="margin-top:0;border-top:0">${l.length ? html`<div class="rueda"><table><thead><tr><th>Cuota</th><th>Vence</th><th class="der">Monto</th><th class="der">Cobrado</th><th class="der">Esperado</th><th>Alumnos al día</th><th></th></tr></thead><tbody>
+    ${l.map((c) => html`<tr class="${c.estado === 'anulada' ? 'anulado' : ''}"><td>${c.nombre}</td><td class="num">${fecha(c.vencimiento)}</td><td class="der num">${pesos(c.monto)}</td><td class="der num">${pesos(c.recaudado)}</td><td class="der num">${pesos(c.esperado)}</td><td>${c.estado === 'anulada' ? html`<span class="ficha mal">Anulada</span>` : `${c.pagadas} de ${c.alumnos}`}</td><td class="der">${c.estado === 'vigente' && esTesorero() && html`${boton('editar-cuota', 'Corregir', 'chico', c.id)} ${boton('anular-cuota', 'Anular', 'chico peligro', c.id)}`}</td></tr>`)}</tbody></table></div>`
+    : html`<p class="vacio">Aún no hay cuotas. Puedes crear las de todo el año en un solo paso.</p>`}</section>`;
+}
+async function vPersonas(pest) {
+  const [p, g] = await Promise.all([leer('/personas'), leer('/grupos')]);
+  const nom = new Map(p.map((x) => [x.id, x.nombre]));
+  const ed = (x) => esTesorero() && boton('editar-persona', 'Editar', 'chico', x.id);
+  const tabla = (tipo, titulo, vacio) => { const l = p.filter((x) => x.tipo === tipo); return html`<h2 style="margin-top:1.4rem">${titulo} (${l.filter((x) => x.activo).length})</h2>${l.length ? html`<div class="rueda"><table><thead><tr><th>Nombre</th>${tipo === 'alumno' ? html`<th>Apoderados</th>` : html`<th>Teléfono</th><th>Correo</th>`}<th></th></tr></thead><tbody>${l.map((x) => html`<tr><td>${x.nombre}${!x.activo && html` <span class="ficha">Inactivo</span>`}</td>${tipo === 'alumno' ? html`<td>${x.apoderados.length ? x.apoderados.map((i) => nom.get(i)).join(', ') : html`<span class="ficha ojo">Sin apoderado</span>`}</td>` : html`<td>${x.telefono}</td><td>${x.correo}</td>`}<td class="der">${ed(x)}</td></tr>`)}</tbody></table></div>` : html`<p class="suave">${vacio}</p>`}`; };
+  return html`${cabecera('Alumnos y cuotas', esTesorero() && html`${boton('importar', 'Pegar lista desde Excel', 'p')}${boton('nueva-persona', 'Agregar persona')}${boton('nuevo-grupo', 'Crear grupo')}`)}${pest}<section class="bloque" style="margin-top:0;border-top:0">
+    ${tabla('alumno', 'Alumnos', 'Pega la lista desde Excel o agrégalos uno por uno.')}${tabla('apoderado', 'Apoderados', 'Se crean junto con cada alumno.')}${tabla('profesor', 'Profesores', 'Agrégalos para asociarles regalos.')}
+    <h2 style="margin-top:1.4rem">Grupos</h2>${g.length ? html`<ul class="lista">${g.map((x) => html`<li class="fila entre"><span><strong>${x.nombre}</strong>${!x.activo && html` <span class="ficha">Inactivo</span>`} <span class="suave">${x.miembros.map((i) => nom.get(i)).join(', ')}</span></span>${esTesorero() && boton('editar-grupo', 'Editar', 'chico', x.id)}</li>`)}</ul>` : html`<p class="suave">Sirven para asociar gastos a varias personas, por ejemplo una comisión.</p>`}</section>`;
+}
+async function verAlumno(id) {
+  const a = await leer('/alumnos/' + id);
+  abrir(a.nombre, html`<dl class="datos">${a.apoderados.map((p) => html`<dt>Apoderado</dt><dd>${[p.nombre, p.telefono, p.correo].filter(Boolean).join(', ')}</dd>`)}<dt>Pagado</dt><dd class="num">${pesos(a.pagado ?? 0)}</dd><dt>Pendiente</dt><dd class="num">${pesos(a.pendiente ?? 0)}</dd>${a.a_favor ? html`<dt>A favor</dt><dd class="num">${pesos(a.a_favor)}</dd>` : ''}</dl>
+    ${soy('tesorero', 'ayudante') && html`<div>${boton('pago', 'Registrar pago', 'p', a.id)}</div>`}
+    <section><h3>Cuotas</h3>${a.cargos.length ? html`<div class="rueda"><table><thead><tr><th>Cuota</th><th>Vence</th><th class="der">Monto</th><th class="der">Pagado</th><th>Estado</th><th></th></tr></thead><tbody>${a.cargos.map((c) => html`<tr><td>${c.nombre}${c.motivo && html`<div class="suave">${c.motivo}</div>`}</td><td class="num">${fecha(c.vencimiento)}</td><td class="der num">${pesos(c.monto)}</td><td class="der num">${pesos(c.cubierto)}</td><td><span class="ficha ${ESTILO[c.estado]}">${c.estado}</span></td><td class="der">${esTesorero() && html`<button type="button" class="b chico" data-hacer="ajustar" data-id="${c.id}" data-alumno="${a.id}" data-monto="${c.monto}" data-nombre="${c.nombre}">Ajustar</button>`}</td></tr>`)}</tbody></table></div>` : html`<p class="suave">No tiene cuotas asignadas.</p>`}</section>
+    <section><h3>Pagos y gastos asociados</h3>${tablaMov(a.movimientos, 'Aún no hay movimientos de este alumno.')}</section>`, { ancho: true });
+}
+async function formPersona(id) {
+  const todas = await leer('/personas');
+  const p = todas.find((x) => x.id === id) ?? { tipo: 'alumno', apoderados: [], activo: 1 };
+  const aps = todas.filter((x) => x.tipo === 'apoderado' && (x.activo || p.apoderados?.includes(x.id)));
+  const c = abrir(id ? 'Editar persona' : 'Agregar persona', html`<form class="cuerpo" style="padding:0"><div class="rejilla">
+    ${id ? '' : campo('Tipo', html`<select name="tipo">${opciones([['alumno', 'Alumno'], ['apoderado', 'Apoderado'], ['profesor', 'Profesor']], p.tipo)}</select>`, '', 'todo')}${campo('Nombre completo', html`<input name="nombre" required maxlength="100" value="${p.nombre}">`, '', 'todo')}
+    <div data-si="contacto" class="todo rejilla">${campo('Teléfono', html`<input name="telefono" maxlength="40" value="${p.telefono}">`)}${campo('Correo', html`<input name="correo" type="email" maxlength="120" value="${p.correo}">`)}</div>
+    <div data-si="alumno" class="todo" style="display:grid;gap:1rem">${aps.length ? html`<div class="campo"><span>Apoderados ya registrados</span><div class="archivos" style="max-height:180px;overflow:auto;display:grid;gap:.5rem">${aps.map((x) => html`<label class="marca"><input type="checkbox" name="ap" value="${x.id}" ${marcado(p.apoderados?.includes(x.id))}>${x.nombre}</label>`)}</div></div>` : ''}
+      <div class="rejilla">${campo('Nuevo apoderado', html`<input name="ap_nombre" maxlength="100">`, 'Déjalo vacío si ya está en la lista.', 'todo')}${campo('Teléfono', html`<input name="ap_telefono" maxlength="40">`)}${campo('Correo', html`<input name="ap_correo" type="email" maxlength="120">`)}</div>
+      ${id ? '' : campo('Cuotas que debe pagar', html`<select name="cuotas">${opciones([['todas', 'Todas las cuotas definidas'], ['futuras', 'Solo las que vencen desde hoy'], ['ninguna', 'Ninguna']])}</select>`)}</div>
+    ${id ? html`<label class="marca todo"><input type="checkbox" name="activo" value="1" ${marcado(p.activo)}>Activo en el curso</label>${p.tipo === 'alumno' ? html`<p class="suave todo">Si lo desmarcas, dejará de deber las cuotas que aún no vencen. Lo vencido se mantiene.</p>` : ''}` : ''}</div>${botones('Guardar persona')}</form>`);
+  const f = $('form', c);
+  const ver = () => { const t = f.elements.tipo?.value ?? p.tipo; $('[data-si=alumno]', f).hidden = t !== 'alumno'; $('[data-si=contacto]', f).hidden = t === 'alumno'; };
+  f.addEventListener('change', ver); ver();
+  alEnviar(f, async (d) => {
+    const b = { tipo: d.tipo ?? p.tipo, nombre: d.nombre, telefono: d.telefono, correo: d.correo, cuotas: d.cuotas, activo: id ? d.activo === '1' : true, apoderados: $$('[name=ap]:checked', f).map((x) => Number(x.value)), apoderado_nuevo: d.ap_nombre ? { nombre: d.ap_nombre, telefono: d.ap_telefono, correo: d.ap_correo } : null };
+    await api(id ? 'PUT' : 'POST', '/personas' + (id ? '/' + id : ''), b); cerrar(); avisar('Persona guardada'); mostrar();
+  });
+}
+async function formGrupo(id) {
+  const [p, gs] = await Promise.all([leer('/personas'), leer('/grupos')]);
+  const g = gs.find((x) => x.id === id) ?? { miembros: [], activo: 1 };
+  const c = abrir(id ? 'Editar grupo' : 'Crear grupo', html`<form class="cuerpo" style="padding:0">${campo('Nombre del grupo', html`<input name="nombre" required maxlength="80" value="${g.nombre}">`)}<div class="campo"><span>Integrantes</span><div class="archivos" style="max-height:280px;overflow:auto;display:grid;gap:.5rem">${p.filter((x) => x.activo || g.miembros.includes(x.id)).map((x) => html`<label class="marca"><input type="checkbox" name="m" value="${x.id}" ${marcado(g.miembros.includes(x.id))}>${x.nombre} <span class="suave">${x.tipo}</span></label>`)}</div></div>
+    ${id ? html`<label class="marca"><input type="checkbox" name="activo" value="1" ${marcado(g.activo)}>Grupo activo</label>` : ''}${botones('Guardar grupo')}</form>`);
+  alEnviar($('form', c), async (d, f) => { await api(id ? 'PUT' : 'POST', '/grupos' + (id ? '/' + id : ''), { nombre: d.nombre, activo: id ? d.activo === '1' : true, miembros: $$('[name=m]:checked', f).map((x) => Number(x.value)) }); cerrar(); avisar('Grupo guardado'); mostrar(); });
+}
+async function formCuota(id) {
+  const [l, gs] = await Promise.all([leer('/cuotas'), leer('/grupos')]);
+  const q = l.find((x) => x.id === id);
+  const c = abrir(q ? 'Corregir cuota' : 'Definir cuotas', html`<form class="cuerpo" style="padding:0"><div class="rejilla">${campo('Nombre', html`<input name="nombre" required maxlength="80" value="${q?.nombre ?? 'Cuota'}">`, q ? '' : 'Si creas varias, se agrega el mes a cada una.')}${campo('Monto por alumno', html`<input class="monto" name="monto" required value="${q?.monto}">`)}
+    ${campo(q ? 'Vence el' : 'Primer vencimiento', html`<input type="date" name="vencimiento" required value="${q?.vencimiento}">`)}${q ? campo('Motivo del cambio', html`<input name="motivo" required maxlength="300">`) : campo('Cantidad de cuotas mensuales', html`<input type="number" name="repeticiones" min="1" max="12" value="10" required>`, 'Por ejemplo, 10 para marzo a diciembre.')}
+    ${q ? '' : campo('Quiénes la pagan', html`<select name="grupo_id">${opciones([['', 'Todos los alumnos activos'], ...gs.filter((g) => g.activo).map((g) => [g.id, 'Solo el grupo ' + g.nombre])])}</select>`, 'Las becas o rebajas se ajustan después en la ficha de cada alumno.', 'todo')}</div>${botones(q ? 'Guardar corrección' : 'Crear cuotas')}</form>`);
+  alEnviar($('form', c), async (d) => {
+    await api(q ? 'PUT' : 'POST', '/cuotas' + (q ? '/' + id : ''), { nombre: d.nombre, monto: numeroDe(d.monto), vencimiento: d.vencimiento, motivo: d.motivo, repeticiones: Number(d.repeticiones), grupo_id: Number(d.grupo_id) || null });
+    cerrar(); avisar(q ? 'Cuota corregida' : 'Cuotas creadas'); if (location.hash === '#cuotas/definidas') mostrar(); else location.hash = '#cuotas/definidas';
+  });
+}
+
+// ---------- Rendición ----------
+let P = null;
+function periodos() {
+  const [a, m] = E.hoy.split('-').map(Number), p2 = (n) => String(n).padStart(2, '0');
+  const ultimo = (y, n) => new Date(y, n, 0).getDate();
+  const [pa, pm] = m === 1 ? [a - 1, 12] : [a, m - 1];
+  return { anio: ['Año ' + E.config.anio, `${E.config.anio}-01-01`, `${E.config.anio}-12-31`], mes: ['Este mes', `${a}-${p2(m)}-01`, `${a}-${p2(m)}-${ultimo(a, m)}`], pasado: ['Mes pasado', `${pa}-${p2(pm)}-01`, `${pa}-${p2(pm)}-${ultimo(pa, pm)}`], s1: ['Primer semestre', `${E.config.anio}-01-01`, `${E.config.anio}-06-30`], s2: ['Segundo semestre', `${E.config.anio}-07-01`, `${E.config.anio}-12-31`] };
+}
+async function vRendicion(_s, main) {
+  const ps = periodos();
+  P ??= { clave: 'anio', desde: ps.anio[1], hasta: ps.anio[2] };
+  main.innerHTML = html`${cabecera('Rendición de cuentas')}<form class="bloque filtros" id="periodo" style="margin-top:0">${campo('Período', html`<select name="clave">${opciones([...Object.entries(ps).map(([k, v]) => [k, v[0]]), ['otro', 'Elegir fechas']], P.clave)}</select>`)}${campo('Desde', html`<input type="date" name="desde" value="${P.desde}" required>`)}${campo('Hasta', html`<input type="date" name="hasta" value="${P.hasta}" required>`)}
+    <label class="marca"><input type="checkbox" name="nombres" value="1" ${marcado(P.nombres)}>Incluir nombres de alumnos y apoderados</label><a class="b p" data-ext="pdf" download>Descargar PDF</a><a class="b" data-ext="xlsx" download>Descargar Excel</a></form><div id="informe"></div>`;
+  const f = $('#periodo'), x = f.elements;
+  const cargar = async () => {
+    P = Object.fromEntries(new FormData(f));
+    const q = new URLSearchParams({ desde: P.desde, hasta: P.hasta, ...(P.nombres && { nombres: 1 }) });
+    $$('[data-ext]', f).forEach((a) => { a.href = `/api/rendicion.${a.dataset.ext}?${q}`; });
+    const z = $('#informe');
+    try {
+      const r = await leer('/reporte?' + q), c = r.cuotas;
+      if (!z.isConnected) return;
+      $$('[data-ext]', f).forEach((a) => { a.hidden = false; });
+      const lista = (l, t) => (l.length ? html`<table><thead><tr><th>Categoría</th><th class="der">Movimientos</th><th class="der">Monto</th><th class="der">Del total</th></tr></thead><tbody>${l.map((k) => html`<tr><td>${k.categoria}</td><td class="der">${k.cantidad}</td><td class="der num">${pesos(k.monto)}</td><td class="der num">${porcentaje(k.monto, t)}</td></tr>`)}</tbody><tfoot><tr><td>Total</td><td></td><td class="der num">${pesos(t)}</td><td></td></tr></tfoot></table>` : html`<p class="vacio">No hay movimientos en este período.</p>`);
+      z.innerHTML = html`<section class="hoja" style="margin-top:1.2rem"><div>Saldo al final del período</div><div class="saldo ${r.saldo_final < 0 ? 'neg' : ''}">${pesos(r.saldo_final)}</div><dl class="cuenta"><div><dt>Saldo inicial</dt><dd class="num">${pesos(r.saldo_inicial)}</dd></div><div><dt>Más ingresos</dt><dd class="num">${pesos(r.total_ingresos)}</dd></div><div><dt>Menos gastos</dt><dd class="num">${pesos(r.total_gastos)}</dd></div></dl></section>
+        ${r.gastos_sin_respaldo ? html`<ul class="pendientes"><li><span>${plural(r.gastos_sin_respaldo, 'gasto de este período no tiene', 'gastos de este período no tienen')} comprobante. La rendición lo indicará.</span><a href="#movimientos/sin-comprobante">Completar</a></li></ul>` : ''}
+        <div class="dos" style="grid-template-columns:repeat(auto-fit,minmax(min(100%,380px),1fr))"><section class="bloque"><h2>De dónde vino el dinero</h2>${lista(r.ingresos, r.total_ingresos)}</section><section class="bloque"><h2>En qué se gastó</h2>${lista(r.gastos, r.total_gastos)}</section></div>
+        <section class="bloque"><h2>Ingresos y gastos por mes</h2>${graficoMeses(r.meses)}</section>
+        <section class="bloque"><h2>Cuotas al ${fecha(c.corte)}</h2><dl class="datos"><dt>Definidas</dt><dd class="num">${pesos(c.total)}</dd><dt>Pagado</dt><dd class="num">${pesos(c.pagado)}</dd><dt>Vencido por cobrar</dt><dd class="num">${pesos(c.vencido)}</dd><dt>Por vencer</dt><dd class="num">${pesos(c.pendiente - c.vencido)}</dd></dl></section>`;
+    } catch (e) { $$('[data-ext]', f).forEach((a) => { a.hidden = true; }); z.innerHTML = html`<p class="error" style="margin-top:1rem">${e.message}</p>`; }
+  };
+  f.addEventListener('change', (e) => {
+    if (e.target === x.clave && ps[x.clave.value]) [, x.desde.value, x.hasta.value] = ps[x.clave.value];
+    if (e.target.type === 'date') x.clave.value = 'otro';
+    cargar();
+  });
+  f.addEventListener('submit', (e) => e.preventDefault());
+  await cargar();
+}
+
+// ---------- Proyecciones ----------
+async function vProyecciones() {
+  const p = await leer('/proyeccion'), c = p.cumplimiento;
+  const est = { pendiente: ['Pendiente', 'ojo'], realizado: ['Realizada', 'bien'], descartado: ['Descartada', ''] };
+  return html`${cabecera('Proyecciones', esTesorero() && boton('nuevo-plan', 'Agregar actividad futura', 'p'))}
+    <section class="hoja"><div>Saldo proyectado si se cobran todas las cuotas</div><div class="saldo ${p.saldo_total < 0 ? 'neg' : ''}">${pesos(p.saldo_total)}</div><dl class="cuenta"><div><dt>Si se paga al ritmo actual</dt><dd class="num">${pesos(p.saldo_prudente)}</dd></div><div><dt>Saldo hoy</dt><dd class="num">${pesos(p.saldo)}</dd></div></dl></section>
+    <section class="bloque"><h2>Cómo se llega a esas cifras</h2><p>${c.exigible ? `Hasta hoy se ha pagado el ${porcentaje(c.cobrado, c.exigible)} de las cuotas vencidas (${pesos(c.cobrado)} de ${pesos(c.exigible)}). El escenario "al ritmo actual" aplica esa proporción a lo que falta por cobrar.` : 'Aún no vence ninguna cuota, así que ambos escenarios suponen que se cobra todo.'} Son estimaciones, no dinero disponible.</p>
+    ${p.filas.length ? html`<div class="rueda"><table><thead><tr><th>Mes</th><th class="der">Cuotas por cobrar</th><th class="der">Cuotas al ritmo actual</th><th class="der">Otras actividades</th><th class="der">Gastos previstos</th><th class="der">Saldo si se cobra todo</th><th class="der">Saldo al ritmo actual</th></tr></thead><tbody>${p.filas.map((f) => html`<tr><td>${f.mes === 'vencido' ? 'Cuotas ya vencidas' : mes(f.mes)}</td>${['cuotas', 'cuotas_prudente', 'ingresos', 'gastos', 'saldo_total', 'saldo_prudente'].map((k) => html`<td class="der num">${pesos(f[k])}</td>`)}</tr>`)}</tbody>
+      <tfoot><tr><td>Total</td>${['cuotas', 'cuotas_prudente', 'ingresos', 'gastos', 'saldo_total', 'saldo_prudente'].map((k) => html`<td class="der num">${pesos(p[k])}</td>`)}</tr></tfoot></table></div>` : html`<p class="vacio">Define cuotas o agrega actividades futuras para ver la proyección.</p>`}</section>
+    <section class="bloque"><h2>Actividades futuras</h2>${p.planes.length ? html`<div class="rueda"><table><thead><tr><th>Actividad</th><th>Fecha</th><th>Tipo</th><th class="der">Monto esperado</th><th>Estado</th><th></th></tr></thead><tbody>${p.planes.map((x) => html`<tr><td>${x.nombre}</td><td class="num">${fecha(x.fecha)}</td><td>${x.tipo === 'ingreso' ? 'Ingreso' : 'Gasto'}</td><td class="der num">${pesos(x.monto)}</td><td><span class="ficha ${est[x.estado][1]}">${est[x.estado][0]}</span></td><td class="der">${esTesorero() && boton('editar-plan', 'Editar', 'chico', x.id)}</td></tr>`)}</tbody></table></div><p class="suave" style="margin-top:.8rem">Cuando una actividad ocurra, registra el dinero real en Movimientos y márcala como realizada para no contarla dos veces.</p>` : html`<p class="suave">Agrega rifas, bingos o gastos que planean hacer, con su monto esperado.</p>`}</section>`;
+}
+async function formPlan(id) {
+  const x = id ? (await leer('/proyeccion')).planes.find((p) => p.id === id) : { tipo: 'ingreso', fecha: E.hoy, estado: 'pendiente' };
+  const c = abrir(id ? 'Editar actividad' : 'Agregar actividad futura', html`<form class="cuerpo" style="padding:0"><div class="rejilla">${campo('Actividad', html`<input name="nombre" required maxlength="100" value="${x.nombre}">`, '', 'todo')}${campo('Tipo', html`<select name="tipo">${opciones([['ingreso', 'Ingreso esperado'], ['gasto', 'Gasto previsto']], x.tipo)}</select>`)}${campo('Fecha aproximada', html`<input type="date" name="fecha" required value="${x.fecha}">`)}${campo('Monto esperado', html`<input class="monto" name="monto" required value="${x.monto}">`)}${campo('Estado', html`<select name="estado">${opciones([['pendiente', 'Pendiente'], ['realizado', 'Realizada'], ['descartado', 'Descartada']], x.estado)}</select>`)}</div>${botones('Guardar actividad')}</form>`);
+  alEnviar($('form', c), async (d) => { await api(id ? 'PUT' : 'POST', '/planes' + (id ? '/' + id : ''), { ...d, monto: numeroDe(d.monto) }); cerrar(); avisar('Actividad guardada'); mostrar(); });
+}
+
+// ---------- Historial ----------
+async function vHistorial(_s, main) {
+  main.innerHTML = html`${cabecera('Historial', boton('verificar', 'Verificar integridad'))}<p>Cada cambio queda aquí con su autor, fecha y motivo. No se puede editar ni borrar.</p><div id="verificacion"></div>
+    <section class="bloque">${campo('Buscar', html`<input type="search" id="busca" placeholder="Persona, acción o motivo">`)}<ul class="lista" id="registros" style="margin-top:1rem"></ul><div id="mas"></div></section>`;
+  let ultimo = null;
+  const traer = async (nuevo) => {
+    const l = await leer('/historial?' + new URLSearchParams({ q: $('#busca').value, ...(!nuevo && ultimo && { antes: ultimo }) }));
+    if (!$('#registros')) return;
+    const h = html`${l.map((x) => html`<li><strong>${HECHO[x.accion] ?? x.accion}</strong> ${x.entidad}${['movimiento', 'cuota de alumno'].includes(x.entidad) && x.entidad === 'movimiento' ? ` N° ${x.entidad_id}` : x.despues?.nombre || x.antes?.nombre ? `: ${x.despues?.nombre ?? x.antes.nombre}` : ''} <span class="suave">${x.usuario}, ${momento(x.fecha_hora)}</span>${x.motivo && html`<div>Motivo: ${x.motivo}</div>`}<div class="suave">${cambios(x)}</div></li>`)}`;
+    if (nuevo) $('#registros').innerHTML = l.length ? h : html`<li class="vacio">No hay registros que coincidan.</li>`; else $('#registros').insertAdjacentHTML('beforeend', h);
+    ultimo = l.at(-1)?.id;
+    $('#mas').innerHTML = l.length === 100 ? boton('mas', 'Mostrar más') : '';
+  };
+  vHistorial.traer = traer;
+  $('#busca').addEventListener('input', () => { clearTimeout(traer.t); traer.t = setTimeout(() => traer(true), 250); });
+  await traer(true);
+}
+
+// ---------- Respaldos ----------
+async function vRespaldos(_s, main) {
+  const r = await leer('/respaldo');
+  if (E.movil) return html`${cabecera('Respaldos')}
+    <section class="bloque" style="margin-top:0"><h2>Hacer un backup ahora</h2><p>${r.pendientes ? `Hay ${plural(r.pendientes, 'cambio que está', 'cambios que están')} solo en este celular. Si lo pierdes, los pierdes también.` : r.fecha ? `Todo está incluido en el backup que hiciste el ${momento(r.fecha)}.` : 'Todavía no hay cambios por respaldar.'}</p><a class="b p" href="/api/respaldo.zip" download>Hacer backup</a>
+      <p class="suave" style="margin-top:.8rem">Es un solo archivo con todo, incluidas las boletas. Guárdalo en Drive o envíatelo para cargarlo en el computador. Contiene datos personales: no lo compartas con el curso.</p></section>
+    <section class="bloque"><h2>Cargar el backup del computador</h2><p>Trae a este celular todo lo que tiene el archivo. Si aquí hay cambios que el archivo no incluye, te avisaré antes de reemplazar algo.</p>${boton('traer', 'Elegir archivo de backup')}</section>`;
+  main.innerHTML = html`${cabecera('Respaldos')}
+    <section class="bloque" style="margin-top:0"><h2>Hacer un backup ahora</h2><p>Descarga un solo archivo con todo: movimientos, alumnos, cuotas y boletas. Sirve para guardarlo o para llevarlo a otro equipo.</p><a class="b p" href="/api/respaldo.zip" download>Descargar backup completo</a>
+      <p class="suave" style="margin-top:.8rem">Contiene nombres, teléfonos y comprobantes. Guárdalo en un lugar privado.</p></section>
+    ${E.local && html`<section class="bloque"><h2>Traer un backup desde otro equipo</h2><p>Reemplaza lo que hay en este computador por el contenido del archivo. Lo actual se guarda aparte por si lo necesitas.</p>${boton('traer', 'Elegir archivo de backup')}</section>`}
+    <section class="bloque"><h2>Respaldo automático</h2><p>${r.fecha ? `El último se hizo el ${momento(r.fecha)}. Hay ${r.cantidad} guardados en este computador.` : 'El primero se hará solo en unos minutos.'}${r.extra && r.extra_fecha ? ` En la segunda carpeta: ${momento(r.extra_fecha)}.` : ''}</p>${(r.error || r.extra_error) && html`<p class="error" style="margin-bottom:1rem">El último respaldo falló${r.extra_error ? ' en la segunda carpeta' : ''}: ${r.error || r.extra_error}</p>`}
+      <form id="extra" class="cuerpo" style="padding:0;display:grid;gap:1rem">${campo('Segunda carpeta de respaldo', html`<input name="respaldo_extra" value="${E.config.respaldo_extra}" placeholder="E:\\Respaldo curso">`, 'Una carpeta de este computador en un pendrive, Google Drive u OneDrive. Protege los datos si falla el disco.')}<p class="error" role="alert" hidden></p><div class="fila"><button class="b p">Guardar carpeta</button>${boton('respaldar', 'Respaldar en las carpetas')}</div></form></section>`;
+  alEnviar($('#extra'), async (d) => { const { curso, colegio, anio } = E.config; await api('PUT', '/configuracion', { curso, colegio, anio, ...d }); await api('POST', '/respaldo'); E = await leer('/estado'); avisar('Carpeta guardada'); mostrar(); });
+}
+function traerBackup() {
+  const c = abrir(E.movil ? 'Cargar un backup' : 'Traer un backup desde otro equipo', html`<form class="cuerpo" style="padding:0">${campo('Archivo de backup', html`<input type="file" name="archivo" accept=".zip,application/zip,application/x-zip-compressed" required>`, E.movil ? 'Es el archivo .zip que se crea con Hacer backup en el computador. Búscalo donde lo guardaste o en Descargas.' : 'Es el archivo .zip que descargaste en el otro equipo.')}
+    <div data-conflicto></div><p class="suave">Después entrarás con el mismo usuario y clave que usas ${E.movil ? 'en el computador' : 'en el otro equipo'}. Los cambios no se copian solos entre equipos: antes de seguir en el otro, haz un backup aquí y cárgalo allá.</p>${botones(E.movil ? 'Cargar backup' : 'Traer backup')}</form>`);
+  alEnviar($('form', c), async (d, f) => {
+    const r = await api('POST', '/respaldo/recuperar' + (d.aceptar ? '?aceptar=1' : ''), f.elements.archivo.files[0]);
+    E.usuario = null; await arrancar();
+    abrir('Backup recuperado', html`<p>${r.curso}: ${plural(r.movimientos, 'movimiento', 'movimientos')}, ${plural(r.comprobantes, 'comprobante', 'comprobantes')} y un saldo de ${pesos(r.saldo)}.</p>${r.problemas.length ? html`<div class="error"><strong>Revisa estas diferencias, que ya venían en el backup:</strong><ul>${r.problemas.map((p) => html`<li>${p}</li>`)}</ul></div>` : html`<p>Se revisó completo y no hay diferencias. Entra con tu usuario y clave de siempre.</p>`}<div class="acciones">${boton('cerrar', 'Continuar', 'p')}</div>`);
+  });
+  // Lo que se perdería se muestra antes de reemplazar.
+  $('form', c).addEventListener('change', (e) => { if (e.target.name === 'archivo') $('[data-conflicto]', c).innerHTML = ''; });
+  $('form', c).addEventListener('rechazo', ({ detail: { conflicto: x } }) => {
+    if (!x) return;
+    const que = (h) => `${HECHO[h.accion] ?? h.accion} ${h.entidad}${h.entidad_id && h.entidad === 'movimiento' ? ' N° ' + h.entidad_id : ''}${h.despues?.descripcion ? ': ' + h.despues.descripcion : h.despues?.nombre ? ': ' + h.despues.nombre : ''}${h.despues?.monto ? ', ' + pesos(h.despues.monto) : ''}`;
+    $('[data-conflicto]', c).innerHTML = html`<div class="archivos" style="display:grid;gap:.8rem"><strong>${x.misma_historia ? 'Esto dejaría de estar en este equipo:' : 'El archivo es de otra tesorería o empezó por separado. Esto dejaría de estar en este equipo:'}</strong><ul class="lista">${x.cambios.map((h) => html`<li>${momento(h.fecha_hora)}, ${h.usuario}. ${que(h)}</li>`)}</ul>${x.cantidad > x.cambios.length ? html`<p class="suave">Y ${x.cantidad - x.cambios.length} más.</p>` : ''}
+      <p>${E.movil ? 'Lo más seguro es cancelar, hacer un backup aquí y cargarlo en el computador.' : 'Lo más seguro es cancelar y hacer primero un backup aquí. Si continúas, lo actual se guarda aparte en la carpeta de datos.'}</p><label class="marca"><input type="checkbox" name="aceptar" value="1" required>Reemplazar de todas formas</label></div>`;
+  });
+}
+
+// ---------- Celular ----------
+let ultimoCelular = null;
+async function vCelular() {
+  const a = await leer('/celular/app');
+  const app = html`${cabecera('Usar en el celular')}<section class="bloque" style="margin-top:0"><h2>Instala la aplicación en tu celular</h2><div class="dos"><ol class="pasos">
+      <li>Con la cámara del celular, escanea este código y abre el enlace en Chrome.</li><li>Abre el menú de Chrome y toca <strong>Instalar aplicación</strong>. En iPhone, usa Safari: <strong>Compartir</strong> y luego <strong>Agregar a inicio</strong>.</li>
+      <li>En este computador, haz un backup y pásalo al celular por Drive, correo o cable. <a href="/api/respaldo.zip" download>Hacer backup</a></li><li>Abre la aplicación desde su ícono y toca <strong>Cargar el backup</strong>.</li></ol><div class="qr">${new Crudo(a.qr)}<p class="suave">${a.direccion}</p></div></div>
+      <p>Funciona sin internet y sin este computador. Como cada equipo guarda su propia copia, registra en uno solo a la vez. Para cambiar de equipo, haz un backup en el que usaste y cárgalo en el otro.</p></section>`;
+  if (E.demo) return app;
+  const e = ultimoCelular ?? await leer('/celular');
+  ultimoCelular = null;
+  const revisar = boton('celular-revisar', 'Ya lo hice, continuar', 'p');
+  const pasos = {
+    instalar: () => html`<h2>Primero, instala Tailscale en este computador</h2><p>Es una app gratuita que conecta tu celular con este computador en forma privada. Tus datos siguen guardados aquí.</p><div class="fila"><a class="b" href="https://tailscale.com/download/windows" target="_blank" rel="noopener">Ir a la página de Tailscale</a>${revisar}</div>`,
+    entrar: () => html`<h2>Entra a Tailscale en este computador</h2><p>Abre Tailscale desde el menú Inicio de Windows e inicia sesión, por ejemplo con tu cuenta de Google. Si ya tienes sesión, revisa que diga "Connected".</p>${revisar}`,
+    activar: () => html`<h2>Activa la conexión</h2><p>Al activarla, la tesorería se encenderá junto con Windows para que el celular la encuentre. Solo entrarán equipos de tu cuenta de Tailscale, y además se pide usuario y clave.</p><p class="suave">El nombre de este computador en Tailscale (${e.equipo}) quedará en un registro público de certificados. Tus datos no.</p>${boton('celular-activar', 'Activar para el celular', 'p')}`,
+    autorizar: () => html`<h2>Falta un permiso de Tailscale</h2><p>Abre este enlace, acepta activar HTTPS y vuelve aquí.</p><div class="fila"><a class="b" href="${e.enlace}" target="_blank" rel="noopener">Dar permiso en Tailscale</a>${boton('celular-activar', 'Ya lo hice, continuar', 'p')}</div>`,
+    listo: () => html`<h2>Listo. Ahora, en tu celular</h2><div class="dos"><ol class="pasos"><li>Instala <strong>Tailscale</strong> desde App Store o Google Play y entra con la misma cuenta que usaste aquí.</li><li>Con la cámara, escanea este código y abre el enlace.</li><li>En iPhone (Safari), toca <strong>Compartir</strong> y luego <strong>Agregar a inicio</strong>. En Android (Chrome), abre el menú y toca <strong>Instalar aplicación</strong>.</li><li>Ábrela desde su ícono y entra con tu usuario y clave.</li></ol><div class="qr">${new Crudo(e.qr ?? '')}<p class="suave">${e.direccion}</p></div></div>
+      <p>El celular funciona mientras este computador esté encendido, sin suspender y con internet.</p>${e.automatico === false && html`<p class="error">No se pudo dejar el encendido automático. Abre la tesorería en este computador antes de usar el celular.</p>`}${boton('celular-quitar', 'Desconectar el celular', 'peligro')}`,
+  };
+  return html`${app}<section class="bloque"><details ${['listo', 'autorizar'].includes(e.paso) ? new Crudo('open') : ''}><summary>Otra forma: conectar el celular a este computador con Tailscale</summary><p style="margin-top:1rem">Ambos ven siempre los mismos datos, pero el celular necesita internet y este computador encendido.</p>${pasos[e.paso]()}</details></section>`;
+}
+
+// ---------- Ajustes ----------
+async function vAjustes(_s, main) {
+  const [u, c] = await Promise.all([leer('/usuarios'), leer('/categorias')]);
+  main.innerHTML = html`${cabecera('Ajustes')}
+    <section class="bloque" style="margin-top:0"><h2>Curso</h2><form id="config" class="cuerpo" style="padding:0;display:grid;gap:1rem"><div class="rejilla">${campo('Curso', html`<input name="curso" required value="${E.config.curso}">`)}${campo('Año escolar', html`<input name="anio" required value="${E.config.anio}" inputmode="numeric" maxlength="4">`)}${campo('Colegio', html`<input name="colegio" required value="${E.config.colegio}">`, '', 'todo')}</div><p class="error" role="alert" hidden></p><div class="fila"><button class="b p">Guardar ajustes</button></div></form></section>
+    <section class="bloque"><div class="fila entre"><h2>Usuarios</h2>${boton('nuevo-usuario', 'Agregar usuario', 'chico')}</div><table><tbody>${u.map((x) => html`<tr><td>${x.nombre}${!x.activo && html` <span class="ficha">Desactivado</span>`}<div class="suave">${x.usuario}</div></td><td>${PERFILES[x.rol]}</td><td class="der">${boton('editar-usuario', 'Editar', 'chico', x.id)}</td></tr>`)}</tbody></table></section>
+    <section class="bloque"><div class="fila entre"><h2>Categorías</h2>${boton('nueva-categoria', 'Agregar categoría', 'chico')}</div><div class="dos" style="grid-template-columns:repeat(auto-fit,minmax(min(100%,320px),1fr))">${[['ingreso', 'Ingresos'], ['gasto', 'Gastos']].map(([t, n]) => html`<div><h3>${n}</h3><ul class="lista">${c.filter((x) => x.tipo === t).map((x) => html`<li class="fila entre"><span>${x.nombre}${!x.activa && html` <span class="ficha">Desactivada</span>`}</span>${boton('editar-categoria', 'Editar', 'chico', x.id)}</li>`)}</ul></div>`)}</div></section>`;
+  alEnviar($('#config'), async (d) => { await api('PUT', '/configuracion', { ...d, respaldo_extra: E.config.respaldo_extra }); E = await leer('/estado'); avisar('Ajustes guardados'); mostrar(); });
+}
+async function formUsuario(id) {
+  const x = id ? (await leer('/usuarios')).find((u) => u.id === id) : { rol: 'ayudante', activo: 1 };
+  const c = abrir(id ? 'Editar usuario' : 'Agregar usuario', html`<form class="cuerpo" style="padding:0">${campo('Nombre', html`<input name="nombre" required maxlength="80" value="${x.nombre}">`)}${id ? '' : campo('Usuario para entrar', html`<input name="usuario" required maxlength="40" autocomplete="off">`, 'Sin espacios ni tildes.')}${campo('Perfil', html`<select name="rol">${opciones(Object.entries(PERFILES), x.rol)}</select>`)}${campo(id ? 'Clave nueva' : 'Clave', html`<input type="password" name="clave" minlength="8" autocomplete="new-password" ${id ? '' : new Crudo('required')}>`, id ? 'Déjala vacía para no cambiarla.' : 'Al menos 8 caracteres.')}
+    ${id ? html`<label class="marca"><input type="checkbox" name="activo" value="1" ${marcado(x.activo)}>Puede entrar a la aplicación</label>` : ''}${botones('Guardar usuario')}</form>`);
+  alEnviar($('form', c), async (d) => { await api(id ? 'PUT' : 'POST', '/usuarios' + (id ? '/' + id : ''), { ...d, activo: d.activo === '1' }); cerrar(); avisar('Usuario guardado'); E = await leer('/estado'); if (!E.usuario) return arrancar(); mostrar(); });
+}
+async function formCategoria(id) {
+  const x = id ? (await leer('/categorias')).find((c) => c.id === id) : null;
+  const c = abrir(id ? 'Editar categoría' : 'Agregar categoría', html`<form class="cuerpo" style="padding:0">${campo('Nombre', html`<input name="nombre" required maxlength="60" value="${x?.nombre}">`)}${id ? html`<label class="marca"><input type="checkbox" name="activa" value="1" ${marcado(x.activa)}>Disponible para nuevos movimientos</label>` : campo('Tipo', html`<select name="tipo">${opciones([['gasto', 'Gasto'], ['ingreso', 'Ingreso']])}</select>`)}${botones('Guardar categoría')}</form>`);
+  alEnviar($('form', c), async (d) => { await api(id ? 'PUT' : 'POST', '/categorias' + (id ? '/' + id : ''), { ...d, activa: d.activa === '1' }); cerrar(); avisar('Categoría guardada'); mostrar(); });
+}
+
+// ---------- Acciones ----------
+const HACER = {
+  cerrar, salir: async () => { await api('POST', '/salir'); E.usuario = null; location.hash = ''; arrancar(); },
+  'nuevo-ingreso': () => formMovimiento('ingreso'), 'nuevo-gasto': () => formMovimiento('gasto'),
+  pago: async (id) => formMovimiento('ingreso', null, { categoria: (await leer('/categorias')).find((c) => c.es_cuota).nombre, persona_id: id || null }),
+  'ver-movimiento': verMovimiento, 'ver-boletas': verBoletas, 'ver-alumno': verAlumno,
+  corregir: async (id) => { const m = await leer('/movimientos/' + id); return formMovimiento(m.tipo, m); },
+  anular: (id) => pedirMotivo(`Anular movimiento N° ${id}`, 'El movimiento dejará de sumar en el saldo, pero seguirá visible en el historial y en la rendición. No se puede deshacer.', 'Anular movimiento', async (d) => { await api('POST', `/movimientos/${id}/anular`, { motivo: d.motivo, ...conNegativo(d) }); cerrar(); avisar('Movimiento anulado'); mostrar(); }),
+  retirar: (id, el) => { const mov = Number(el.dataset.mov); pedirMotivo('Retirar comprobante', 'Dejará de contar como respaldo del movimiento. El archivo se conserva y quedará registrado quién lo retiró.', 'Retirar comprobante', async (d) => { await api('POST', `/comprobantes/${id}/retirar`, d); await verMovimiento(mov); avisar('Comprobante retirado'); mostrar(); }); },
+  ajustar: (id, el) => {
+    const { alumno, monto, nombre } = el.dataset;
+    const c = abrir('Ajustar ' + nombre, html`<form class="cuerpo" style="padding:0"><p>Úsalo para becas, rebajas o acuerdos. Solo cambia lo que debe este alumno.</p>${campo('Monto que debe pagar', html`<input class="monto" name="monto" required value="${monto}">`, 'Escribe 0 para eximirlo.')}${campo('Motivo', html`<input name="motivo" required maxlength="300">`)}${botones('Guardar ajuste')}</form>`);
+    alEnviar($('form', c), async (d) => { await api('PUT', '/cargos/' + id, { monto: numeroDe(d.monto), motivo: d.motivo }); await verAlumno(Number(alumno)); avisar('Ajuste guardado'); mostrar(); });
+  },
+  'nueva-cuota': () => formCuota(), 'editar-cuota': formCuota,
+  'anular-cuota': (id) => pedirMotivo('Anular cuota', 'Los alumnos dejarán de deberla. Lo que ya se pagó pasará a cubrir otras cuotas o quedará a favor.', 'Anular cuota', async (d) => { await api('POST', `/cuotas/${id}/anular`, d); cerrar(); avisar('Cuota anulada'); mostrar(); }),
+  'nueva-persona': () => formPersona(), 'editar-persona': formPersona, 'nuevo-grupo': () => formGrupo(), 'editar-grupo': formGrupo,
+  importar: () => {
+    const c = abrir('Pegar lista desde Excel', html`<form class="cuerpo" style="padding:0"><p>En Excel, ordena las columnas así: alumno, apoderado, teléfono y correo. Copia las filas y pégalas aquí. Solo el nombre del alumno es obligatorio.</p>${campo('Lista', html`<textarea name="lista" rows="10" required placeholder="Ana Pérez	Marta Soto	+56 9 1234 5678	marta@correo.cl"></textarea>`)}${botones('Agregar alumnos')}</form>`);
+    alEnviar($('form', c), async (d) => { const r = await api('POST', '/alumnos/importar', d); cerrar(); avisar(plural(r.cantidad, 'alumno agregado', 'alumnos agregados')); mostrar(); });
+  },
+  'nuevo-plan': () => formPlan(), 'editar-plan': formPlan, 'nuevo-usuario': () => formUsuario(), 'editar-usuario': formUsuario, 'nueva-categoria': () => formCategoria(), 'editar-categoria': formCategoria,
+  mas: () => vHistorial.traer(false),
+  verificar: async () => { const v = await leer('/verificar'); $('#verificacion').innerHTML = v.correcto ? html`<p class="ficha bien" style="padding:.7rem 1rem;white-space:normal;margin-top:.5rem">Todo en orden. Se revisaron ${v.registros} registros, ${v.movimientos} movimientos y ${v.comprobantes} comprobantes.</p>` : html`<div class="error"><strong>Se encontraron diferencias:</strong><ul>${v.problemas.map((p) => html`<li>${p}</li>`)}</ul></div>`; },
+  traer: traerBackup,
+  'desde-cero': () => { arrancar.desdeCero = true; return arrancar(); },
+  'celular-revisar': () => mostrar(),
+  'celular-activar': async () => { avisar('Activando. Puede tardar unos segundos.'); ultimoCelular = await api('POST', '/celular'); await mostrar(); },
+  'celular-quitar': async () => { ultimoCelular = await api('POST', '/celular/quitar'); await mostrar(); avisar('Celular desconectado'); },
+  respaldar: async () => { const r = await api('POST', '/respaldo'); avisar(r.error || r.extra_error ? 'El respaldo no se pudo completar' : 'Respaldo listo'); mostrar(); },
+};
+document.addEventListener('click', async (e) => {
+  const el = e.target.closest('[data-hacer]');
+  if (!el || el.disabled) return;
+  if (el.tagName === 'BUTTON') el.disabled = true;
+  try { await HACER[el.dataset.hacer](Number(el.dataset.id) || undefined, el); } catch (err) { avisar(err.message); } finally { el.disabled = false; }
+});
+addEventListener('hashchange', () => { cerrar(); mostrar(); });
+
+// ---------- Entrada ----------
+async function arrancar() {
+  try { E = await leer('/estado'); } catch (e) { $('#app').innerHTML = html`<div class="puerta"><div class="hoja"><h1>Tesorería del curso</h1><p>${e.message}</p></div></div>`; return; }
+  if (E.usuario) return mostrar();
+  document.title = 'Tesorería del curso';
+  const nuevo = !E.iniciado;
+  if (nuevo && E.movil && !arrancar.desdeCero) {
+    $('#app').innerHTML = html`<div class="puerta"><div class="hoja"><h1>Tesorería del curso</h1><p>Esta aplicación funciona sola en tu celular, sin internet. Los datos quedan guardados aquí y no se envían a ninguna parte.</p><p>En el computador, usa <strong>Hacer backup</strong> y pasa el archivo a este celular por Drive, correo o cable.</p><div class="fila">${boton('traer', 'Cargar el backup', 'p')}${boton('desde-cero', 'Empezar una tesorería nueva')}</div></div></div>`;
+    return;
+  }
+  $('#app').innerHTML = html`<div class="puerta"><div class="hoja"><h1>${nuevo ? 'Prepara la tesorería de tu curso' : 'Tesorería del curso'}</h1><form>
+    ${nuevo ? html`<div class="rejilla">${campo('Curso', html`<input name="curso" required maxlength="80" placeholder="7° Básico B">`)}${campo('Año escolar', html`<input name="anio" required inputmode="numeric" maxlength="4" value="${E.hoy.slice(0, 4)}">`)}${campo('Colegio', html`<input name="colegio" required maxlength="120">`, '', 'todo')}${campo('Dinero que ya tiene el fondo', html`<input class="monto" name="saldo_inicial" placeholder="0">`, 'Déjalo vacío si parte de cero.', 'todo')}${campo('Tu nombre', html`<input name="nombre" required maxlength="80" autocomplete="name">`, '', 'todo')}${campo('Usuario para entrar', html`<input name="usuario" required maxlength="40" autocomplete="username">`, 'Sin espacios ni tildes.')}${campo('Clave', html`<input type="password" name="clave" required minlength="8" autocomplete="new-password">`, 'Al menos 8 caracteres.')}</div>`
+      : html`${E.demo && html`<p>Datos de ejemplo. Usuario: demo. Clave: demo1234</p>`}${campo('Usuario', html`<input name="usuario" required autocomplete="username" autofocus>`)}${campo('Clave', html`<input type="password" name="clave" required autocomplete="current-password">`)}<label class="marca"><input type="checkbox" name="recordar" value="1" checked>Mantener la sesión abierta en este equipo</label>`}
+    <p class="error" role="alert" hidden></p><div class="fila"><button class="b p">${nuevo ? 'Crear tesorería' : 'Entrar'}</button>${nuevo && boton('traer', 'Traer un backup de otro equipo')}</div></form></div></div>`;
+  prepararMontos($('#app'));
+  alEnviar($('form'), async (d) => { await api('POST', nuevo ? '/inicio' : '/entrar', nuevo ? { ...d, saldo_inicial: numeroDe(d.saldo_inicial) } : d); await arrancar(); });
+}
+arrancar();
+if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
