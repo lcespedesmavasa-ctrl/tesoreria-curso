@@ -178,6 +178,7 @@ async function vMovimientos(sub, main) {
       ${campo('Tipo', html`<select name="tipo">${opciones([['', 'Todos'], ['ingreso', 'Ingresos'], ['gasto', 'Gastos']], F.tipo)}</select>`)}
       ${campo('Categoría', html`<select name="categoria">${opciones([['', 'Todas'], ...cats.map((c) => [c.id, `${c.nombre} (${c.tipo})`])], F.categoria)}</select>`)}
       ${campo('Buscar', html`<input type="search" name="q" value="${F.q}" placeholder="Nombre, detalle o monto">`)}
+      <button type="button" class="b mas-filtros" data-hacer="filtros" aria-expanded="${F.desde || F.hasta || F.tipo || F.categoria || F.sin || F.anulados ? 'true' : 'false'}">Filtrar por fecha, tipo o categoría</button>
       <label class="marca"><input type="checkbox" name="sin" value="1" ${marcado(F.sin)}>Sin comprobante</label><label class="marca"><input type="checkbox" name="anulados" value="1" ${marcado(F.anulados)}>Mostrar anulados</label></form>
     <section class="bloque" id="resultado"></section>`;
   let n = 0;
@@ -554,6 +555,7 @@ async function formCategoria(id) {
 
 // ---------- Acciones ----------
 const HACER = {
+  filtros: (_, el) => { el.setAttribute('aria-expanded', el.getAttribute('aria-expanded') !== 'true'); },
   cerrar, salir: async () => { await api('POST', '/salir'); E.usuario = null; location.hash = ''; arrancar(); },
   'nuevo-ingreso': () => formMovimiento('ingreso'), 'nuevo-gasto': () => formMovimiento('gasto'),
   pago: async (id) => formMovimiento('ingreso', null, { categoria: (await leer('/categorias')).find((c) => c.es_cuota).nombre, persona_id: id || null }),
@@ -590,6 +592,12 @@ document.addEventListener('click', async (e) => {
   try { await HACER[el.dataset.hacer](Number(el.dataset.id) || undefined, el); } catch (err) { avisar(err.message); } finally { el.disabled = false; }
 });
 addEventListener('hashchange', () => { cerrar(); mostrar(); });
+// En el celular cada fila de una tabla se lee como ficha: cada dato lleva el título de su columna.
+new MutationObserver(() => document.querySelectorAll('.rueda table:not(.movs, .fichas)').forEach((t) => {
+  t.classList.add('fichas');
+  const titulos = [...t.querySelectorAll('thead th')].map((x) => x.textContent.trim());
+  t.querySelectorAll('tbody tr, tfoot tr').forEach((r) => [...r.cells].forEach((c, i) => { if (i && titulos[i]) c.dataset.titulo = titulos[i]; }));
+})).observe(document.body, { childList: true, subtree: true });
 
 // ---------- Entrada ----------
 async function arrancar() {

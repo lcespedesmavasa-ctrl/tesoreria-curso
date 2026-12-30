@@ -23,6 +23,7 @@ a { color: var(--azul); }
 .lado { background: var(--marino); color: #fff; padding: 1.4rem .8rem; display: flex; flex-direction: column; gap: 1.4rem; position: sticky; top: 0; height: 100vh; overflow-y: auto; }
 .lado .curso { padding: 0 .7rem; font-family: var(--titulo); font-size: 1.25rem; line-height: 1.25; }
 .lado .curso small { display: block; font: .85rem "Segoe UI", sans-serif; color: #c2cfe6; margin-top: .2rem; }
+.mas-filtros { display: none; }
 .lado nav { display: grid; gap: .15rem; }
 .lado nav a { color: #e4ebf7; text-decoration: none; padding: .6rem .7rem; border-radius: 6px; }
 .lado nav a:hover { background: var(--marino-2); }
@@ -120,8 +121,10 @@ dialog .acciones { display: flex; justify-content: flex-end; gap: .7rem; flex-wr
 @media (max-width: 860px) {
   .marco { grid-template-columns: minmax(0, 1fr); }
   .lado { position: static; height: auto; padding: 1rem .8rem; gap: .8rem; }
-  .lado nav { display: flex; overflow-x: auto; } .lado nav a { white-space: nowrap; }
-  .lado .pie { margin: 0; display: flex; gap: 1rem; align-items: center; justify-content: space-between; }
+  .lado { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; }
+  .lado nav { grid-area: 2 / 1 / 3 / 3; grid-template-columns: repeat(auto-fit, minmax(6.4rem, 1fr)); gap: .35rem; }
+  .lado nav a { background: var(--marino-2); min-height: 46px; padding: .3rem .4rem; display: grid; place-items: center; text-align: center; font-size: .92rem; line-height: 1.2; }
+  .lado .pie { margin: 0; text-align: right; } .lado .pie button { min-height: 40px; }
   .dos, .rejilla { grid-template-columns: minmax(0, 1fr); }
   .hoja { padding: 1.2rem 1rem 1.3rem 3.4rem; } .hoja::before { left: 40px; }
   main { padding-top: 1.3rem; }
@@ -141,12 +144,13 @@ td .b.chico { white-space: nowrap; }
 /* En pantallas angostas, cada movimiento se lee como una ficha */
 @media (max-width: 640px) {
   .movs thead { display: none; } .movs, .movs tbody { display: block; }
-  .movs tr { display: grid; grid-template-columns: 1fr auto; gap: .15rem 1rem; padding: .8rem 0; border-bottom: 1px solid var(--cuadro); }
-  .movs td { border: 0; padding: 0; } .movs td:empty, .movs .c-num { display: none; }
-  .movs .c-det { grid-area: 1 / 1; } .movs .c-ing, .movs .c-gas { grid-area: 1 / 2; font-size: 1.1rem; }
+  .movs tr { display: grid; grid-template-columns: auto 1fr auto; gap: .15rem 1rem; padding: .8rem 0; border-bottom: 1px solid var(--cuadro); }
+  .movs td { border: 0; padding: 0; } .movs td:empty { display: none; }
+  .movs .c-det { grid-area: 1 / 1 / 2 / 3; } .movs .c-ing, .movs .c-gas { grid-area: 1 / 3; font-size: 1.1rem; }
   .movs .c-ing::before { content: "+"; } .movs .c-gas::before { content: "-"; }
-  .movs .c-fecha { grid-area: 2 / 1; color: var(--gris); } .movs .c-sal { grid-area: 2 / 2; color: var(--gris); } .movs .c-sal::before { content: "Saldo "; font-family: "Segoe UI", sans-serif; }
-  .movs .c-comp { grid-area: 3 / 1 / 4 / 3; padding-top: .4rem; }
+  .movs .c-num { grid-area: 2 / 1; color: var(--gris); text-align: left; } .movs .c-num::before { content: "N° "; }
+  .movs .c-fecha { grid-area: 2 / 2; color: var(--gris); } .movs .c-sal { grid-area: 2 / 3; color: var(--gris); } .movs .c-sal::before { content: "Saldo "; font-family: "Segoe UI", sans-serif; }
+  .movs .c-comp { grid-area: 3 / 1 / 4 / 4; padding-top: .4rem; }
   .bloque { padding: 1rem; } .boleta iframe { height: 50vh; }
   .lado { padding-top: max(1rem, env(safe-area-inset-top)); }
 }
@@ -165,5 +169,19 @@ ol + *, .dos + p { margin-top: 1rem; }
   .movs .c-comp { grid-area: 2 / 3 / 3 / 7; padding-top: 0; } .movs .c-comp:empty, .movs thead .c-comp { display: none; }
 }
 
+@media (max-width: 640px) {
+  #filtros { display: grid; grid-template-columns: 1fr 1fr; } #filtros > * { order: 1; } #filtros > :has([type=search]), #filtros > .mas-filtros { order: 0; grid-column: 1 / -1; } #filtros input:not([type=checkbox]), #filtros select { width: 100%; }
+  .mas-filtros { display: block; } #filtros:has(.mas-filtros[aria-expanded=false]) > :not(.mas-filtros, :has([type=search])) { display: none; }
+}
 @media (max-width: 640px) { .filtros > *, .filtros select, .filtros input:not([type=checkbox]) { max-width: 100%; min-width: 0; } }
 @media (max-width: 640px) { main th, main td { padding-left: .3rem; padding-right: .3rem; } main table:not(.movs) { font-size: .92rem; } }
+
+@media (max-width: 640px) {
+  .fichas thead { display: none; } .fichas, .fichas tbody, .fichas tfoot, .fichas tr { display: block; }
+  .fichas tr { padding: .8rem 0; border-bottom: 1px solid var(--cuadro); }
+  main .fichas td, .fichas td { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: .3rem 1rem; border: 0; padding: .2rem 0; text-align: right; } .fichas td:empty { display: none; }
+  .fichas td:first-child { display: block; text-align: left; font-weight: 600; font-size: 1.02rem; }
+  .fichas td[data-titulo]::before { content: attr(data-titulo); color: var(--gris); font: .92rem "Segoe UI", system-ui, sans-serif; text-align: left; }
+  .fichas td:not([data-titulo]):not(:first-child) { justify-content: flex-end; }
+}
+@media (max-width: 640px) { .fichas td:has(> :nth-child(3)), .fichas td:has(> * > :nth-child(3)) { justify-content: flex-start; gap: .4rem; } .fichas td:has(> :nth-child(3))::before, .fichas td:has(> * > :nth-child(3))::before { flex-basis: 100%; } }
